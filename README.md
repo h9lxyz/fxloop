@@ -55,7 +55,10 @@ If your agent can fetch URLs and run shell commands (needs JDK 21+ only), paste 
 
 > Set up FXLoop in this project by following https://raw.githubusercontent.com/h9lxyz/fxloop/main/INSTALL.md
 
-Or follow the step-by-step instructions (including config snippets for each client) in [INSTALL.md](INSTALL.md).
+Or download the jar (see Option 2), run `java -jar "$HOME/.fxloop/fxloop-server.jar" setup --client=vscode` (also
+`claude-code`, `cursor`, `codex`, `gemini`) — or
+[install in VS Code](https://vscode.dev/redirect/mcp/install?name=fxloop&config=%7B%22type%22%3A%22stdio%22%2C%22command%22%3A%22java%22%2C%22args%22%3A%5B%22-jar%22%2C%22%24%7BuserHome%7D%2F.fxloop%2Ffxloop-server.jar%22%5D%2C%22cwd%22%3A%22%24%7BworkspaceFolder%7D%22%2C%22env%22%3A%7B%22FXLOOP_PROJECT_DIR%22%3A%22%24%7BworkspaceFolder%7D%22%7D%7D)
+— and see the full step-by-step guide in [INSTALL.md](INSTALL.md).
 
 </details>
 

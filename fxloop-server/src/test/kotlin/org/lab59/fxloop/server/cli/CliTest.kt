@@ -91,8 +91,8 @@ class CliTest {
     @Test
     fun usageNamesEveryCommand() {
         val u = org.lab59.fxloop.server.usage()
-        assertThat(u).contains("--version").contains("doctor").contains("--seed-local-repo").contains("--tool-reference")
-            .contains("INSTALL.md").contains("--stdio").contains("attach")
+        assertThat(u).contains("--version").contains("doctor").contains("setup").contains("--seed-local-repo")
+            .contains("--tool-reference").contains("INSTALL.md").contains("--stdio").contains("attach")
     }
 
     @Test
@@ -104,7 +104,7 @@ class CliTest {
         assertThat(org.lab59.fxloop.server.shouldRefuseInteractiveStdio(emptyArray(), sidecar = false, interactive = false)).isFalse()
         assertThat(org.lab59.fxloop.server.isInteractiveTerminal(null)).isFalse()
         val notice = org.lab59.fxloop.server.ttyNotice("1.2.3")
-        assertThat(notice).contains("fxloop-server 1.2.3").contains("attach").contains("doctor").contains("--stdio").contains("--help")
+        assertThat(notice).contains("fxloop-server 1.2.3").contains("attach").contains("setup").contains("--stdio").contains("--help")
         assertThat(org.lab59.fxloop.server.INSTRUCTIONS)
             .contains("never launch fxloop-server.jar via shell")
             .contains("fx_get_app_status")

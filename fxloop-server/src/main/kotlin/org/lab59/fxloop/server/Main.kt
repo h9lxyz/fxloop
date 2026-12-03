@@ -167,6 +167,8 @@ fun usage(): String = """
     java -jar fxloop-server.jar --version            version, build commit and a JDK check
     java -jar fxloop-server.jar doctor [--json] [--client=claude-code|cursor|vscode|codex|gemini|all]
                                                      check the project in the current directory (never writes)
+    java -jar fxloop-server.jar setup [--client=claude-code|cursor|vscode|codex|gemini] [--force] [--dry-run]
+                                                     write or repair the MCP client config in the current directory
     java -jar fxloop-server.jar attach [<pid>] [--list] [--once] [--project-dir=<dir>] [--watch=css-only|all|off]
                                                      dev bar and CSS inspector for a JavaFX app you already started
     java -jar fxloop-server.jar --seed-local-repo    write FXLoop's Maven artifacts into ~/.m2 (until Maven Central)
@@ -194,7 +196,7 @@ internal fun ttyNotice(version: String = Versions.SERVER): String = """
     fxloop-server $version: MCP mode speaks JSON-RPC over stdin/stdout and is launched by your IDE or coding agent, not directly from a terminal.
 
       Already running your app?   java -jar fxloop-server.jar attach
-      Configure your MCP client:  java -jar fxloop-server.jar doctor --client=vscode   (or claude-code, cursor, codex, gemini)
+      Configure your MCP client:  java -jar fxloop-server.jar setup --client=vscode   (or claude-code, cursor, codex, gemini)
       All commands:               java -jar fxloop-server.jar --help
 
     Pass --stdio if you really want to run the stdio MCP server in this terminal.
@@ -208,6 +210,8 @@ fun main(args: Array<String>) {
     }
     // `doctor` is a read-only diagnostic: no Config/MCP startup (PRD 11 §6)
     if (args.firstOrNull() == "doctor") exitProcess(org.lab59.fxloop.server.cli.Doctor.main(args.drop(1)))
+    // `setup` writes or repairs the MCP client config file in the workspace
+    if (args.firstOrNull() == "setup") exitProcess(org.lab59.fxloop.server.cli.SetupCommand.main(args.drop(1)))
     // `attach`: a terminal command for a developer-run app, no MCP; quiet logging unless FXLOOP_LOG asks for more
     if (args.firstOrNull() == "attach") {
         System.setProperty("java.awt.headless", "true")

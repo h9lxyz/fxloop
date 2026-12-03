@@ -86,4 +86,23 @@ class InstallGuideTest {
             .describedAs("each asset is published once, under its version-free name")
             .doesNotContain("dist/fxloop-server-\$VERSION").doesNotContain("dist/fxloop-skills-\$VERSION")
     }
+
+    @Test
+    fun `VS Code one-click install links decode to valid stdio config`() {
+        val linkRegex = Regex("""https://vscode\.dev/redirect/mcp/install\?name=fxloop&config=([^\s)]+)""")
+        val mapper = com.fasterxml.jackson.databind.ObjectMapper()
+        for (doc in listOf("README.md", "INSTALL.md", "docs/mcp.md")) {
+            val matches = linkRegex.findAll(repo.resolve(doc).readText()).toList()
+            assertThat(matches).describedAs("VS Code install link in %s", doc).isNotEmpty()
+            for (m in matches) {
+                val decoded = java.net.URLDecoder.decode(m.groupValues[1], Charsets.UTF_8)
+                val node = mapper.readTree(decoded)
+                assertThat(node["type"].asText()).isEqualTo("stdio")
+                assertThat(node["command"].asText()).isEqualTo("java")
+                assertThat(node["args"].map { it.asText() }).containsExactly("-jar", "\${userHome}/.fxloop/fxloop-server.jar")
+                assertThat(node["cwd"].asText()).isEqualTo("\${workspaceFolder}")
+                assertThat(node["env"]["FXLOOP_PROJECT_DIR"].asText()).isEqualTo("\${workspaceFolder}")
+            }
+        }
+    }
 }
