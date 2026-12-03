@@ -88,9 +88,9 @@ optional line, not into the file: demo-data flags (`app-args=--seed`), `webview=
    agent, and that saying "continue" afterwards finishes the setup. Re-running this skill then skips everything already in place.
 1. `fx_get_app_status`. The first call compiles, works out the launch (`prepare: server`; `plugin` when the build has
    the FXLoop plugin), launches with the agent and connects. If the developer already runs the app themselves
-   (`mvn fxloop:run`, `gradle fxloopRun`, or an IDE launch with `FxLoopDev.install()`), it connects to that window
-   instead (`mode: embedded`). Don't stop it; restart isn't available there, so ask them to re-run when a change needs
-   one. A `--seed`-style flag in `app-args` applies here.
+   (`fxloop-server.jar attach`, `mvn fxloop:run`, `gradle fxloopRun`, or `FxLoopDev.install()`), it connects to that
+   window instead (and if an unattached app for this workspace is running, it reports its pid for `fx_attach` or `fx_start_app`).
+   Don't stop an external app; restart isn't available there, so ask them to re-run when a change needs one. A `--seed`-style flag in `app-args` applies here.
 2. `fx_take_screenshot label=connect-first-look` and show it. Cite the PNG path.
 3. If something fails, use the table below. Fix it, then `fx_start_app` (or `fx_restart_app` if it's running).
 

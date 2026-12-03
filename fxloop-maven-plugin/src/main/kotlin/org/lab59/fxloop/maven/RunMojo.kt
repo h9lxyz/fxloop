@@ -1,6 +1,8 @@
 package org.lab59.fxloop.maven
 
 import org.lab59.fxloop.launch.LaunchDescriptor
+import org.lab59.fxloop.protocol.LiveSession
+import org.lab59.fxloop.protocol.LiveSessionIndex
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
@@ -83,6 +85,19 @@ class RunMojo : PrepareMojo() {
         log.info("FXLoop: running ${d.mainClass} with the dev bar. To bring in your agent, ask it to " +
             "\"connect to my running app\" (handshake: $handshake). Ctrl+C stops the app.")
         val p = ProcessBuilder(cmd).directory(File(d.workingDir)).inheritIO().start()
+        val liveDir = LiveSessionIndex.defaultDir()
+        runCatching {
+            LiveSessionIndex.write(liveDir, LiveSession(
+                pid = p.pid(),
+                projectDir = project.basedir.toPath().toAbsolutePath().normalize().toString(),
+                moduleDir = project.basedir.toPath().toAbsolutePath().normalize().toString(),
+                workingDir = Path.of(d.workingDir).toAbsolutePath().normalize().toString(),
+                handshakePath = handshake.toAbsolutePath().normalize().toString(),
+                mainClass = d.mainClass,
+                mode = "embedded",
+                startedAt = System.currentTimeMillis(),
+            ))
+        }
         // the helper waits for the app's handshake itself and exits with the app
         val helper = helperCmd?.let {
             ProcessBuilder(it).directory(project.basedir).inheritIO().apply { environment()["FXLOOP_LOG"] = "warn" }.start()
@@ -91,6 +106,7 @@ class RunMojo : PrepareMojo() {
             if (p.isAlive) p.destroy()
             helper?.takeIf { it.isAlive }?.destroy()
             runCatching { Files.deleteIfExists(handshake) }
+            LiveSessionIndex.remove(liveDir, p.pid())
         }
         Runtime.getRuntime().addShutdownHook(hook)
         val exit = try {
@@ -103,6 +119,7 @@ class RunMojo : PrepareMojo() {
             helper?.takeIf { it.isAlive }?.destroy()
             runCatching { Runtime.getRuntime().removeShutdownHook(hook) }
             Files.deleteIfExists(handshake) // a dead app must not be found by the next agent session
+            LiveSessionIndex.remove(liveDir, p.pid())
         }
         if (exit != 0) throw MojoFailureException("the app exited with code $exit")
     }

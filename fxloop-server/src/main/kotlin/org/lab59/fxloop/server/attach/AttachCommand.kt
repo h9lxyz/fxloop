@@ -4,6 +4,8 @@ import com.sun.tools.attach.VirtualMachine
 import org.lab59.fxloop.launch.LaunchDescriptor
 import org.lab59.fxloop.protocol.Handshake
 import org.lab59.fxloop.protocol.Json
+import org.lab59.fxloop.protocol.LiveSession
+import org.lab59.fxloop.protocol.LiveSessionIndex
 import org.lab59.fxloop.protocol.OwnerOnly
 import org.lab59.fxloop.server.Config
 import org.lab59.fxloop.server.InspectorHelper
@@ -55,6 +57,7 @@ class AttachCommand(
     /** Who serves the app, recorded next to its handshake ([OWNER_FILE]): this process, and this command within it. */
     private val me = ProcessHandle.current().pid()
     private val id = java.util.UUID.randomUUID().toString()
+    private val liveDir: Path get() = LiveSessionIndex.defaultDir(home)
 
     /** Ends [run] at its next check (what Ctrl+C does through the shutdown hook). */
     fun stop() {
@@ -164,6 +167,19 @@ class AttachCommand(
         val descriptor = project?.let { AttachInference.descriptor(facts, it) }
         descriptor?.writeTo(handshake.resolveSibling(LaunchDescriptor.FILE_NAME))
         pid = facts.pid
+        val currentHs = runCatching { Handshake.readFrom(handshake) }.getOrNull()
+        runCatching {
+            LiveSessionIndex.write(liveDir, LiveSession(
+                pid = facts.pid,
+                projectDir = project?.projectDir?.toAbsolutePath()?.normalize()?.toString(),
+                moduleDir = project?.moduleDir?.toAbsolutePath()?.normalize()?.toString(),
+                workingDir = facts.userDir.toAbsolutePath().normalize().toString(),
+                handshakePath = handshake.toAbsolutePath().normalize().toString(),
+                mainClass = facts.mainClass,
+                mode = if (project != null) "embedded" else "attached",
+                startedAt = currentHs?.startedAt ?: System.currentTimeMillis(),
+            ))
+        }.onFailure { log.debug("cannot write live-session index: {}", it.message) }
         audit.info("AUDIT attached pid={}", facts.pid)
         val viewer = ctx.ensureViewer(ctx.config.viewerPort ?: 0)
         // announced once connected and watching (InspectorHelper.onReady): a save or inspector request right after the
@@ -325,12 +341,13 @@ class AttachCommand(
         return null
     }
 
-    /** Deletes the handshake only when it names the app this command attached and that app's JVM is dead. */
+    /** Deletes the handshake and live-index entry only when they name the app this command attached and that app's JVM is dead. */
     private fun deleteHandshakeIfDead() {
         val f = handshakeFile ?: return
         val p = pid
         if (p == 0L || alive(p)) return
         runCatching { if (Handshake.readFrom(f).pid == p) Files.deleteIfExists(f) }
+        LiveSessionIndex.removeIfDead(liveDir, p)
     }
 
     /**

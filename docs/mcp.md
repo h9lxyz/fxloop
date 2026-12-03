@@ -80,9 +80,9 @@ Most agent sessions follow a four-step loop:
 
 | Tool | For |
 |---|---|
-| [`fx_get_app_status`](#fx_get_app_status) | The usual first call. Builds and launches the app if needed, or connects to the one you already run. Reports windows, mode, control and anything that needs your action |
+| [`fx_get_app_status`](#fx_get_app_status) | The usual first call. Connects automatically to an app already running under `attach`, `fxloop:run`, `gradle fxloopRun` or `FxLoopDev.install()`, reports any unattached running app for this workspace, or builds and launches the app. Reports windows, mode, control and anything that needs your action |
 | [`fx_start_app`](#fx_start_app) · [`fx_restart_app`](#fx_restart_app) · [`fx_stop_app`](#fx_stop_app) | Lifecycle. `restart{replay:true}` clicks its way back to the same screen afterwards |
-| [`fx_connect_existing`](#fx_connect_existing) | Connect to an app started by `mvn fxloop:run`, `gradle fxloopRun` or an IDE launch with `FxLoopDev.install()` |
+| [`fx_connect_existing`](#fx_connect_existing) | Connect to a specific handshake file from `attach`, `mvn fxloop:run`, `gradle fxloopRun` or `FxLoopDev.install()` |
 | [`fx_attach`](#fx_attach) | Attach to any local JavaFX JVM by pid (inspection and input only) |
 | [`fx_set_control_mode`](#fx_set_control_mode) | `agent` (real mouse and keyboard) or `shared` (synthetic events, your mouse stays yours) |
 
@@ -289,7 +289,7 @@ Tools that operate on a JavaFX node accept any one of `handle`, `path`, `query`,
 
 _Kind: `read`_
 
-Application state (starting/running/exited/stopped), pid, uptime, mode, FCP connection, showing windows (index, title, type STAGE|POPUP|DIALOG), the FXML load registry and scratchCss? (CSS the developer tried live in the inspector: apply it to the stylesheets, then fx_reload{clearScratch:true}), scratchProps? ([{h, path, property, before, after}] layout/property edits the developer tried live: apply them to the FXML or code; clearScratch reverts them). Auto-starts a never-started app, or connects to the one the developer already runs from this project (mvn fxloop:run, gradle fxloopRun, FxLoopDev.install()).
+Call this first — never launch fxloop-server.jar via shell. Returns application state (new/starting/running/exited/stopped), pid, uptime, mode, FCP connection, showing windows (index, title, type STAGE|POPUP|DIALOG), the FXML load registry, scratchCss? (CSS the developer tried live in the inspector: apply it to the stylesheets, then fx_reload{clearScratch:true}), scratchProps? ([{h, path, property, before, after}] layout/property edits the developer tried live: apply them to the FXML or code; clearScratch reverts them), and runningApps? (already-running JavaFX JVMs for this workspace). On first call: automatically connects to and takes over an app already running under `fxloop-server.jar attach`, `mvn fxloop:run`, `gradle fxloopRun` or `FxLoopDev.install()` (including multi-module and inspect-only sessions); if an unattached JavaFX app for this workspace is already running (or several FXLoop sessions match), reports it in runningApps so you can call fx_attach(pid), fx_connect_existing(handshakePath) or fx_start_app instead of launching a duplicate; otherwise builds and auto-starts the app.
 
 _No parameters._
 
@@ -297,7 +297,7 @@ _No parameters._
 
 _Kind: `write`_
 
-Build (compile + launch descriptor) and launch the app with the fxloop agent; waits for the FCP handshake. When the developer already runs it from this project (fxloop:run, fxloopRun, FxLoopDev.install()), connects to that instead (no restart in that mode). Error if already running.
+Build (compile + launch descriptor) and launch a supervised copy of the app with the fxloop agent; waits for the FCP handshake. When the developer already runs it with FXLoop (`fxloop-server.jar attach`, `mvn fxloop:run`, `gradle fxloopRun`, `FxLoopDev.install()`), connects to that instead (no restart in that mode). Also launches a separate FXLoop-managed copy when an unattached JavaFX app is already running. Error if already running.
 
 _No parameters._
 
@@ -323,7 +323,7 @@ _No parameters._
 
 _Kind: `write`_
 
-Connect to an app started outside fxloop: mvn fxloop:run, gradle fxloopRun, or an IDE launch that called FxLoopDev.install(). fx_get_app_status finds these by itself; use this for a non-default handshake. Reads its owner-only handshake file. No supervision: restart is unavailable in this mode.
+Connect to an app started with FXLoop outside this MCP session (`fxloop-server.jar attach`, `mvn fxloop:run`, `gradle fxloopRun`, or `FxLoopDev.install()`). `fx_get_app_status` discovers and takes over these automatically (including submodules and inspect-only sessions); use this only to pick a specific handshake file when several match or it is at a non-default path. Reads its owner-only handshake file. No supervision: restart is unavailable in this mode.
 
 | Param | Type | Required | Description |
 |---|---|---|---|
@@ -333,7 +333,7 @@ Connect to an app started outside fxloop: mvn fxloop:run, gradle fxloopRun, or a
 
 _Kind: `write`_
 
-Secondary mode: list local JVMs (list=true) or attach the agent to a running JavaFX app by pid. No reload tiers and no restart in this mode. JDK 21+ targets print a dynamic-agent warning (JEP 451).
+Secondary mode: list local JVMs (list=true) or attach the agent to an unattached running JavaFX app by pid (if the app already runs under `fxloop-server.jar attach` or `fxloop:run`, call `fx_get_app_status` instead — it takes over automatically). No reload tiers and no restart in this mode. JDK 21+ targets print a dynamic-agent warning (JEP 451).
 
 | Param | Type | Required | Description |
 |---|---|---|---|

@@ -29,9 +29,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 /** Shared services behind the tool surface: session, visuals, journal, reload, effects, replay. */
-class Ctx(val config: Config) {
+class Ctx(
+    val config: Config,
+    val session: AppSession = AppSession(config),
+) {
     private val log = LoggerFactory.getLogger(Ctx::class.java)
-    val session = AppSession(config)
     val visuals = Visuals(session, ScreenStore(session.fxloopDir.resolve("screens"), config.screensKeep), config.screenshotRatePerSec)
     val journal = Journal(500)
     val live = LiveState(config, session)
@@ -104,8 +106,9 @@ class Ctx(val config: Config) {
     private fun advertiseInspector() {
         val v = viewer ?: return
         if (config.sidecar) return
+        val dir = session.externalFxloopDir ?: session.fxloopDir
         runCatching {
-            org.lab59.fxloop.protocol.OwnerOnly.write(session.fxloopDir.resolve(INSPECTOR_FILE),
+            org.lab59.fxloop.protocol.OwnerOnly.write(dir.resolve(INSPECTOR_FILE),
                 Json.write(Json.obj { put("pid", ProcessHandle.current().pid()); put("url", v.inspectUrl()) }))
         }.onFailure { log.debug("cannot write {}: {}", INSPECTOR_FILE, it.toString()) }
     }
@@ -480,9 +483,13 @@ class Ctx(val config: Config) {
     }
 
     fun shutdown() {
-        if (!config.sidecar) runCatching {
-            val f = session.fxloopDir.resolve(INSPECTOR_FILE)
-            if (Json.parse(java.nio.file.Files.readString(f)).path("pid").asLong() == ProcessHandle.current().pid()) java.nio.file.Files.delete(f)
+        if (!config.sidecar) {
+            listOfNotNull(session.externalFxloopDir, session.fxloopDir).distinct().forEach { dir ->
+                runCatching {
+                    val f = dir.resolve(INSPECTOR_FILE)
+                    if (Json.parse(java.nio.file.Files.readString(f)).path("pid").asLong() == ProcessHandle.current().pid()) java.nio.file.Files.delete(f)
+                }
+            }
         }
         runCatching { watch.dispose() }
         runCatching { viewer?.close() }

@@ -42,7 +42,7 @@ class AttachInferenceTest {
         val p = dir(root.resolve("app"))
         Files.writeString(p.resolve("build.gradle.kts"), "plugins { java }")
         for (layout in listOf(listOf("build/classes/java/main", "build/resources/main"), listOf("build/classes/kotlin/main"),
-            listOf("out/production/classes", "out/production/resources"), listOf("bin/main"))) {
+            listOf("out/production/classes", "out/production/resources"), listOf("bin/main"), listOf("bin"))) {
             val dirs = layout.map { dir(p.resolve(it)) }
             val r = AttachInference.infer(facts(dirs, root)).project!!
             assertThat(r.moduleDir).describedAs(layout.toString()).isEqualTo(p)

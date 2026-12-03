@@ -7,9 +7,14 @@ import org.lab59.fxloop.protocol.FcpException
 import org.lab59.fxloop.protocol.Handshake
 import org.lab59.fxloop.protocol.Json
 import org.lab59.fxloop.launch.LaunchDescriptor
+import org.lab59.fxloop.protocol.LiveSessionIndex
 import org.lab59.fxloop.protocol.OwnerOnly
+import org.lab59.fxloop.protocol.ResolvedLiveSession
 import org.lab59.fxloop.protocol.Tokens
 import org.lab59.fxloop.server.Config
+import org.lab59.fxloop.server.attach.AttachInference
+import org.lab59.fxloop.server.attach.JvmFacts
+import org.lab59.fxloop.server.attach.JvmScan
 import org.lab59.fxloop.server.mcp.ToolException
 import org.slf4j.LoggerFactory
 import java.io.File
@@ -24,9 +29,27 @@ import kotlin.concurrent.thread
  * Supervises the application child process and owns the FCP connection (PRD 01 §3, §8). The MCP session never
  * lives inside the app, so it survives every restart (D4).
  */
-class AppSession(val config: Config) {
+class AppSession(
+    val config: Config,
+    private val liveDir: Path = LiveSessionIndex.defaultDir(),
+    private val workspaceHome: Path = Path.of(System.getProperty("user.home")),
+    private val jvmApps: () -> List<JvmFacts> = { JvmScan.javafxApps(timeoutMs = UNATTACHED_SCAN_TIMEOUT_MS) },
+    private val isAlive: (Long) -> Boolean = { pid -> pid > 0 && ProcessHandle.of(pid).map { it.isAlive }.orElse(false) },
+) {
     enum class State { NEW, STARTING, RUNNING, EXITED, STOPPED }
     enum class Mode { LAUNCHED, EMBEDDED, ATTACHED }
+
+    /** An external app already running with FXLoop (direct handshake or user-level live-session index). */
+    data class OutsideSession(val handshakeFile: Path, val handshake: Handshake, val mode: Mode)
+
+    /** An unattached JavaFX JVM running classes or jars from this workspace. */
+    data class WorkspaceApp(
+        val pid: Long,
+        val mainClass: String?,
+        val displayName: String,
+        val projectDir: Path?,
+        val moduleDir: Path?,
+    )
 
     private val log = LoggerFactory.getLogger(AppSession::class.java)
     val build = BuildTool(config)
@@ -60,6 +83,9 @@ class AppSession(val config: Config) {
         private set
     /** The connected developer-run app was started with the inspector's "Try it live" on (handshake `inspectorEdit`). */
     @Volatile var appInspectorEdit = false
+        private set
+    /** Parent directory of the external handshake we connected to (may differ from [fxloopDir] in multi-module or inspect-only sessions). */
+    @Volatile var externalFxloopDir: Path? = null
         private set
     @Volatile private var exitCode: Int? = null
     private var launchCounter = 0L
@@ -119,15 +145,16 @@ class AppSession(val config: Config) {
         if (state == State.RUNNING || state == State.STARTING) {
             throw ToolException("ALREADY_RUNNING", "the application is already running (pid $pid)", "use fx_restart_app to relaunch")
         }
-        runningOutside()?.let { hs ->
-            log.info("connecting to the app already running from this project (pid {}, {})", hs.second.pid, hs.second.mode)
-            connectExisting(hs.first, Mode.EMBEDDED)
+        runningOutside()?.let { out ->
+            log.info("connecting to the app already running from this project (pid {}, {})", out.handshake.pid, out.handshake.mode)
+            connectExisting(out.handshakeFile, out.mode)
             return
         }
         val t0 = System.currentTimeMillis()
         killProcess() // leftovers of a crashed launch (wrapper gone, children alive) are reaped before relaunching
         state = State.STARTING
         mode = Mode.LAUNCHED
+        externalFxloopDir = null
         appInspectorEdit = false
         exitCode = null
         var ok = false
@@ -346,8 +373,7 @@ class AppSession(val config: Config) {
         val p = process
         if (p == null) {
             // embedded/attached: nothing to wait on, so a JVM that died (window closed, build killed) still reads RUNNING
-            if (mode != Mode.LAUNCHED && state == State.RUNNING && pid > 0 &&
-                ProcessHandle.of(pid).map { it.isAlive }.orElse(false) != true) {
+            if (mode != Mode.LAUNCHED && state == State.RUNNING && pid > 0 && !isAlive(pid)) {
                 fcp?.close()
                 fcp = null
                 state = State.EXITED
@@ -362,21 +388,40 @@ class AppSession(val config: Config) {
     }
 
     /**
-     * The handshake of an app started from this project outside fxloop (`fxloop:run`, `FxLoopDev.install()`), when its
-     * JVM is still alive. Supervised launches write no token into the handshake, so they never match.
+     * An app started from this project outside this MCP session (`fxloop-server.jar attach`, `fxloop:run`, `fxloopRun`,
+     * `FxLoopDev.install()`), when its JVM is still alive. Checks `<fxloopDir>/handshake.json` first, then the
+     * user-level live-session index (`~/.fxloop/live/<pid>.json`, matching workspace/submodules and inspect-only
+     * sessions). Supervised launches write no token into the handshake, so they never match.
      */
-    private fun runningOutside(): Pair<Path, Handshake>? {
+    internal fun runningOutside(): OutsideSession? {
         val file = fxloopDir.resolve("handshake.json")
         val hs = try {
-            if (!Files.isRegularFile(file)) return null
-            Handshake.readFrom(file)
-        } catch (e: IOException) {
-            return null
-        } catch (e: RuntimeException) {
-            return null
+            if (Files.isRegularFile(file)) Handshake.readFrom(file) else null
+        } catch (_: IOException) {
+            null
+        } catch (_: RuntimeException) {
+            null
         }
-        if (hs.token == null || ProcessHandle.of(hs.pid).map { it.isAlive }.orElse(false) != true) return null
-        return file to hs
+        if (hs != null && hs.token != null && isAlive(hs.pid)) {
+            return OutsideSession(file, hs, Mode.EMBEDDED)
+        }
+        val indexed = LiveSessionIndex.match(liveDir, config.projectDir, isAlive)
+        val unique = indexed.singleOrNull() ?: return null
+        val externalMode = if (unique.entry.mode.equals("attached", ignoreCase = true)) Mode.ATTACHED else Mode.EMBEDDED
+        return OutsideSession(unique.handshakeFile, unique.handshake, externalMode)
+    }
+
+    /** All live-indexed external FXLoop sessions matching this workspace in the highest-priority tier. */
+    internal fun matchingLiveSessions(): List<ResolvedLiveSession> =
+        LiveSessionIndex.match(liveDir, config.projectDir, isAlive)
+
+    /**
+     * Scans local JavaFX JVMs for unattached apps running classes or jars from this workspace. Reads system properties
+     * only (never loads an agent without explicit user/tool request) and skips JVMs supervised by another FXLoop server.
+     */
+    internal fun detectUnattachedWorkspaceApps(): List<WorkspaceApp> {
+        if (!Config.attachAllowed) return emptyList()
+        return findWorkspaceApps(jvmApps(), config.projectDir, workspaceHome)
     }
 
     /**
@@ -399,6 +444,7 @@ class AppSession(val config: Config) {
                 "use fx_start_app for supervised apps")
             connect(hs.port, token, yieldToAgents)
             mode = newMode
+            externalFxloopDir = handshakeFile.toAbsolutePath().normalize().parent
             appInspectorEdit = hs.inspectorEdit == true
             // embedded apps are built from this project: reload tiers need its source roots and output dir (attach has none)
             // fxloop:run leaves its launch.json next to the handshake: reuse it instead of building again
@@ -503,6 +549,47 @@ class AppSession(val config: Config) {
         private val XVFB_AUTH = Regex("""-auth (\S+)/Xauthority""")
 
         const val ENHANCED_REDEFINITION = "-XX:+AllowEnhancedClassRedefinition"
+        const val UNATTACHED_SCAN_TIMEOUT_MS = 1_500L
+
+        /** True when [facts] is a JVM launched under supervision by an FXLoop MCP server (carries a secret tokenFile). */
+        internal fun isSupervisedFxloop(facts: JvmFacts): Boolean {
+            val args = facts.jvmArgs
+            return "fxloop-agent" in args && "tokenFile=" in args
+        }
+
+        /** Filters [apps] to unattached JavaFX JVMs running classes or jars from [workspaceDir] (or its submodules). */
+        internal fun findWorkspaceApps(
+            apps: List<JvmFacts>,
+            workspaceDir: Path,
+            home: Path = Path.of(System.getProperty("user.home")),
+        ): List<WorkspaceApp> {
+            val ws = LiveSessionIndex.canonical(workspaceDir)
+            val userHome = LiveSessionIndex.canonical(home)
+            val allowLoose = ws != userHome && ws.parent != null
+            return apps.mapNotNull { facts ->
+                if (!facts.javafx || isSupervisedFxloop(facts)) return@mapNotNull null
+                val project = runCatching { AttachInference.infer(facts).project }.getOrNull()
+                val runtimeDirs = AttachInference.runtimeDirs(facts).map(LiveSessionIndex::canonical)
+                val projectMatch = project != null && (
+                    LiveSessionIndex.canonical(project.projectDir).startsWith(ws) ||
+                        LiveSessionIndex.canonical(project.moduleDir).startsWith(ws)
+                    )
+                val runtimeMatch = runtimeDirs.any { it.startsWith(ws) }
+                val looseMatch = allowLoose && (
+                    (facts.classPath + facts.modulePath).any { p ->
+                        Files.isRegularFile(p) && LiveSessionIndex.canonical(p).startsWith(ws)
+                    } || (runtimeDirs.isEmpty() && LiveSessionIndex.canonical(facts.userDir).startsWith(ws))
+                    )
+                if (!projectMatch && !runtimeMatch && !looseMatch) return@mapNotNull null
+                WorkspaceApp(
+                    pid = facts.pid,
+                    mainClass = facts.mainClass,
+                    displayName = facts.displayName,
+                    projectDir = project?.projectDir,
+                    moduleDir = project?.moduleDir,
+                )
+            }
+        }
 
         fun javaHome(): String = System.getenv("FXLOOP_JAVA_HOME") ?: System.getProperty("java.home")
 

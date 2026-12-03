@@ -91,7 +91,24 @@ class CliTest {
     @Test
     fun usageNamesEveryCommand() {
         val u = org.lab59.fxloop.server.usage()
-        assertThat(u).contains("--version").contains("doctor").contains("--seed-local-repo").contains("--tool-reference").contains("INSTALL.md")
+        assertThat(u).contains("--version").contains("doctor").contains("--seed-local-repo").contains("--tool-reference")
+            .contains("INSTALL.md").contains("--stdio").contains("attach")
+    }
+
+    @Test
+    fun bareInteractiveTtyGuardRespectsStdioAndSidecar() {
+        assertThat(org.lab59.fxloop.server.shouldRefuseInteractiveStdio(emptyArray(), sidecar = false, interactive = true)).isTrue()
+        assertThat(org.lab59.fxloop.server.shouldRefuseInteractiveStdio(arrayOf("--project-dir=app"), sidecar = false, interactive = true)).isTrue()
+        assertThat(org.lab59.fxloop.server.shouldRefuseInteractiveStdio(arrayOf("--stdio"), sidecar = false, interactive = true)).isFalse()
+        assertThat(org.lab59.fxloop.server.shouldRefuseInteractiveStdio(emptyArray(), sidecar = true, interactive = true)).isFalse()
+        assertThat(org.lab59.fxloop.server.shouldRefuseInteractiveStdio(emptyArray(), sidecar = false, interactive = false)).isFalse()
+        assertThat(org.lab59.fxloop.server.isInteractiveTerminal(null)).isFalse()
+        val notice = org.lab59.fxloop.server.ttyNotice("1.2.3")
+        assertThat(notice).contains("fxloop-server 1.2.3").contains("attach").contains("doctor").contains("--stdio").contains("--help")
+        assertThat(org.lab59.fxloop.server.INSTRUCTIONS)
+            .contains("never launch fxloop-server.jar via shell")
+            .contains("fx_get_app_status")
+            .contains("attach")
     }
 
     @Test

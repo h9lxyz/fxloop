@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode
 import org.lab59.fxloop.protocol.Fcp
 import org.lab59.fxloop.protocol.Json
 import org.lab59.fxloop.protocol.Paging
+import org.lab59.fxloop.protocol.ResolvedLiveSession
+import org.lab59.fxloop.server.app.AppSession
 import org.lab59.fxloop.server.app.LiveState
 import org.lab59.fxloop.server.mcp.Schema
 import org.lab59.fxloop.server.mcp.ToolDef
@@ -23,29 +25,35 @@ object CoreTools {
         val s = ctx.session
 
         reg.tool("fx_get_app_status", "App status", Kind.READ,
-            "Application state (starting/running/exited/stopped), pid, uptime, mode, FCP connection, showing windows " +
-                "(index, title, type STAGE|POPUP|DIALOG), the FXML load registry and scratchCss? (CSS the developer tried live in " +
-                "the inspector: apply it to the stylesheets, then fx_reload{clearScratch:true}), scratchProps? ([{h, path, property, before, after}] layout/property edits the developer tried live: apply them to the FXML or code; clearScratch reverts them). Auto-starts a never-started app, or connects " +
-                "to the one the developer already runs from this project (mvn fxloop:run, gradle fxloopRun, FxLoopDev.install()).",
+            "Call this first — never launch fxloop-server.jar via shell. Returns application state (new/starting/running/exited/stopped), " +
+                "pid, uptime, mode, FCP connection, showing windows (index, title, type STAGE|POPUP|DIALOG), the FXML load registry, " +
+                "scratchCss? (CSS the developer tried live in the inspector: apply it to the stylesheets, then fx_reload{clearScratch:true}), " +
+                "scratchProps? ([{h, path, property, before, after}] layout/property edits the developer tried live: apply them to the FXML or code; clearScratch reverts them), " +
+                "and runningApps? (already-running JavaFX JVMs for this workspace). On first call: automatically connects to and takes over an app " +
+                "already running under `fxloop-server.jar attach`, `mvn fxloop:run`, `gradle fxloopRun` or `FxLoopDev.install()` (including multi-module and inspect-only sessions); " +
+                "if an unattached JavaFX app for this workspace is already running (or several FXLoop sessions match), reports it in runningApps so you can call " +
+                "fx_attach(pid), fx_connect_existing(handshakePath) or fx_start_app instead of launching a duplicate; otherwise builds and auto-starts the app.",
             Schema.obj()) {
+            if (s.state == AppSession.State.NEW && s.runningOutside() == null) {
+                val multiLive = s.matchingLiveSessions()
+                if (multiLive.size > 1) return@tool multipleLiveSessionsResult(ctx, multiLive)
+                val unattached = s.detectUnattachedWorkspaceApps()
+                if (unattached.isNotEmpty()) return@tool unattachedAppsResult(ctx, unattached)
+            }
             val started = s.ensureStarted()
-            val st = s.status()
-            ctx.viewer?.let { v -> st.put("viewerUrl", v.url()); st.put("inspectorUrl", v.inspectUrl()) }
-            st.put("watchMode", ctx.watch.mode)
-            st.put("screensDir", ctx.visuals.relative(ctx.visuals.store.dir))
-            val live = ctx.live.status(st["human"])
-            listOf("control", "controlSetting", "human", "actionNeeded", "inputLock").forEach { k -> st.set<JsonNode>(k, live[k]) }
-            ctx.scratchProps.list().takeIf { it.isNotEmpty() }?.let { st.set<JsonNode>("scratchProps", org.lab59.fxloop.server.see.ScratchProps.toJson(it)) }
+            val st = enrichedStatus(ctx)
+            val live = st.path("actionNeeded")
             val windows = st.path("windows").joinToString("; ") { "#${it["index"]} ${it.path("type").asText()} '${it.path("title").asText("")}'" }
-            val needed = live.path("actionNeeded").joinToString(", ") { "${it.path("reason").asText()} · ${it.path("next").asText()}" }
+            val needed = live.joinToString(", ") { "${it.path("reason").asText()} · ${it.path("next").asText()}" }
             val how = when {
                 !started -> ""
-                s.mode == org.lab59.fxloop.server.app.AppSession.Mode.EMBEDDED -> "(connected to the app the developer is running) "
+                s.mode == AppSession.Mode.EMBEDDED -> "(connected to the app the developer is running) "
+                s.mode == AppSession.Mode.ATTACHED -> "(connected to the already-attached app) "
                 else -> "(app auto-started) "
             }
             ok(how + "${st["state"].asText()} pid=${st.path("pid").asText("-")} " +
                 "windows=[${windows}] uiErrors=${st.path("uiErrors").asInt()}\n" +
-                "control=${live["control"].asText()} actionNeeded=[$needed]", st)
+                "control=${st["control"].asText()} actionNeeded=[$needed]", st)
         }
 
         reg.tool("fx_set_control_mode", "Set control mode", Kind.IDEMPOTENT_WRITE,
@@ -80,12 +88,16 @@ object CoreTools {
         }
 
         reg.tool("fx_start_app", "Start app", Kind.WRITE,
-            "Build (compile + launch descriptor) and launch the app with the fxloop agent; waits for the FCP handshake. " +
-                "When the developer already runs it from this project (fxloop:run, fxloopRun, FxLoopDev.install()), connects " +
-                "to that instead (no restart in that mode). Error if already running.", Schema.obj()) {
+            "Build (compile + launch descriptor) and launch a supervised copy of the app with the fxloop agent; waits for the FCP handshake. " +
+                "When the developer already runs it with FXLoop (`fxloop-server.jar attach`, `mvn fxloop:run`, `gradle fxloopRun`, `FxLoopDev.install()`), " +
+                "connects to that instead (no restart in that mode). Also launches a separate FXLoop-managed copy when an unattached JavaFX app is already running. Error if already running.",
+            Schema.obj()) {
             s.start()
-            if (s.mode == org.lab59.fxloop.server.app.AppSession.Mode.EMBEDDED) ok("connected to the app the developer is running (pid ${s.pid})", s.status())
-            else ok("started in ${s.lastStartupMs} ms", s.status().put("startupMs", s.lastStartupMs))
+            when (s.mode) {
+                AppSession.Mode.EMBEDDED -> ok("connected to the app the developer is running (pid ${s.pid})", s.status())
+                AppSession.Mode.ATTACHED -> ok("connected to the already-attached app (pid ${s.pid})", s.status())
+                AppSession.Mode.LAUNCHED -> ok("started in ${s.lastStartupMs} ms", s.status().put("startupMs", s.lastStartupMs))
+            }
         }
 
         reg.tool("fx_restart_app", "Restart app", Kind.DESTRUCTIVE,
@@ -223,6 +235,67 @@ object CoreTools {
                 ok("pick mode ${if (a["on"].asBoolean()) "on" else "off"}", s.call(Fcp.Method.SET_PICK_MODE, a) as ObjectNode)
             }
         }
+    }
+
+    private fun enrichedStatus(ctx: Ctx): ObjectNode {
+        val st = ctx.session.status()
+        ctx.viewer?.let { v -> st.put("viewerUrl", v.url()); st.put("inspectorUrl", v.inspectUrl()) }
+        st.put("watchMode", ctx.watch.mode)
+        st.put("screensDir", ctx.visuals.relative(ctx.visuals.store.dir))
+        val live = ctx.live.status(st["human"])
+        listOf("control", "controlSetting", "human", "actionNeeded", "inputLock").forEach { k -> st.set<JsonNode>(k, live[k]) }
+        ctx.scratchProps.list().takeIf { it.isNotEmpty() }?.let { st.set<JsonNode>("scratchProps", org.lab59.fxloop.server.see.ScratchProps.toJson(it)) }
+        return st
+    }
+
+    private fun multipleLiveSessionsResult(ctx: Ctx, sessions: List<ResolvedLiveSession>): ToolResult {
+        val st = enrichedStatus(ctx)
+        val arr = st.putArray("runningApps")
+        sessions.forEach { m ->
+            arr.addObject().apply {
+                put("pid", m.entry.pid)
+                m.entry.mainClass?.let { put("mainClass", it) }
+                m.entry.projectDir?.let { put("projectDir", it) }
+                m.entry.moduleDir?.let { put("moduleDir", it) }
+                put("handshakePath", m.handshakeFile.toString())
+                m.entry.mode?.let { put("mode", it) }
+                put("attached", true)
+            }
+        }
+        val hint = "Found ${sessions.size} running FXLoop sessions for this workspace — call fx_connect_existing(handshakePath=...) to connect to one, or fx_start_app to launch a separate FXLoop-managed copy."
+        st.put("hint", hint)
+        val lines = sessions.joinToString("\n") { m ->
+            val where = m.entry.projectDir ?: "inspect-only"
+            "  pid=${m.entry.pid} ${m.entry.mainClass ?: "unknown"} ($where) handshake=${m.handshakeFile}"
+        }
+        return ok("${st["state"].asText()} fcpConnected=false — found ${sessions.size} running FXLoop sessions for this workspace:\n$lines\nNext: $hint", st)
+    }
+
+    private fun unattachedAppsResult(ctx: Ctx, apps: List<AppSession.WorkspaceApp>): ToolResult {
+        val st = enrichedStatus(ctx)
+        val arr = st.putArray("runningApps")
+        apps.forEach { a ->
+            arr.addObject().apply {
+                put("pid", a.pid)
+                a.mainClass?.let { put("mainClass", it) }
+                put("displayName", a.displayName)
+                a.projectDir?.let { put("projectDir", it.toString()) }
+                a.moduleDir?.let { put("moduleDir", it.toString()) }
+                put("attached", false)
+            }
+        }
+        val hint = if (apps.size == 1) {
+            val a = apps.single()
+            "Found running app for this project (pid ${a.pid}, ${a.mainClass ?: a.displayName}) — call fx_attach(pid=${a.pid}) to connect to it, or fx_start_app to launch a separate FXLoop-managed copy."
+        } else {
+            "Found ${apps.size} running apps for this project — call fx_attach(pid=...) to connect to one, or fx_start_app to launch a separate FXLoop-managed copy."
+        }
+        st.put("hint", hint)
+        val lines = apps.joinToString("\n") { a ->
+            val where = a.projectDir?.toString() ?: ctx.config.projectDir.toString()
+            "  pid=${a.pid} ${a.mainClass ?: a.displayName} ($where)"
+        }
+        return ok("${st["state"].asText()} fcpConnected=false — found running JavaFX app(s) for this project without FXLoop attached:\n$lines\nNext: $hint", st)
     }
 
     /** Paginates a list into the standard envelope (shared by several tools). */

@@ -1,6 +1,9 @@
 package org.lab59.fxloop.server
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import org.lab59.fxloop.launch.LaunchDescriptor
+import org.lab59.fxloop.protocol.LiveSession
+import org.lab59.fxloop.protocol.LiveSessionIndex
 import org.lab59.fxloop.server.app.AppSession
 import org.lab59.fxloop.server.app.Versions
 import org.lab59.fxloop.server.mcp.ToolRegistry
@@ -16,17 +19,23 @@ import io.modelcontextprotocol.server.McpServer
 import io.modelcontextprotocol.server.transport.StdioServerTransportProvider
 import io.modelcontextprotocol.spec.McpSchema
 import org.slf4j.LoggerFactory
+import java.nio.file.Files
+import java.nio.file.Path
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import kotlin.system.exitProcess
 
 /** Instructions sent to MCP clients at initialization. */
-const val INSTRUCTIONS = """FXLoop drives the JavaFX app in this project. Typical loop: fx_get_app_status (auto-starts) →
-fx_take_screenshot / fx_get_scene_graph / fx_find_nodes to see → fx_click_node / fx_set_text / fx_type_keys to act (results
-include 'effects', a diff of what changed) → edit code → fx_reload (CSS/FXML live, Java hot-swap, restart+replay when needed;
-compile errors come back as data) → verify. Screenshots are persisted under target/fxloop/screens — cite the file path so the
-developer can open it. Use fx_get_ui_errors for exceptions on the FX thread, fx_explain_* for "why", fx_lint_fxml /
-fx_lint_visual for static checks, fx_export_test to turn the session into a TestFX test."""
+const val INSTRUCTIONS = """FXLoop drives the JavaFX app in this project. You are already connected to the FXLoop MCP server —
+never launch fxloop-server.jar via shell. Always start with fx_get_app_status: it automatically connects to and takes over an
+app the developer already runs with `fxloop-server.jar attach`, `mvn fxloop:run`, `gradle fxloopRun` or `FxLoopDev.install()`,
+reports any already-running unattached JavaFX app for this workspace so you can call `fx_attach` or `fx_start_app`, and
+otherwise builds and launches the app automatically. Typical loop: fx_get_app_status → fx_take_screenshot /
+fx_get_scene_graph / fx_find_nodes to see → fx_click_node / fx_set_text / fx_type_keys to act (results include 'effects', a
+diff of what changed) → edit code → fx_reload (CSS/FXML live, Java hot-swap, restart+replay when needed; compile errors come
+back as data) → verify. Screenshots are persisted under target/fxloop/screens — cite the file path so the developer can open
+it. Use fx_get_ui_errors for exceptions on the FX thread, fx_explain_* for "why", fx_lint_fxml / fx_lint_visual for static
+checks, fx_export_test to turn the session into a TestFX test."""
 
 /** Builds the full tool surface. */
 fun registry(ctx: Ctx): ToolRegistry = ToolRegistry().also { reg ->
@@ -154,7 +163,7 @@ fun toolReference(reg: ToolRegistry): String = buildString {
 fun usage(): String = """
     fxloop-server ${Versions.SERVER}: the FXLoop MCP server (stdio). Register it with your agent as `java -jar <this jar>`.
 
-    java -jar fxloop-server.jar                      start the MCP server on stdin/stdout (what the agent runs)
+    java -jar fxloop-server.jar [--stdio]            start the MCP server on stdin/stdout (launched by your IDE/agent; --stdio overrides the terminal guard)
     java -jar fxloop-server.jar --version            version, build commit and a JDK check
     java -jar fxloop-server.jar doctor [--json] [--client=claude-code|cursor|vscode|codex|gemini|all]
                                                      check the project in the current directory (never writes)
@@ -165,6 +174,30 @@ fun usage(): String = """
 
     Server options are --key=value flags, FXLOOP_* environment variables or an fxloop.properties file in the project
     (docs/configuration.md). Setup guide: https://github.com/h9lxyz/fxloop/blob/main/INSTALL.md
+""".trimIndent() + "\n"
+
+/**
+ * True when stdin and stdout are attached to an interactive terminal. From JDK 22 `System.console()` can exist even
+ * with redirected streams, so `Console.isTerminal()` (22+, called reflectively because this server targets 21) tells.
+ */
+internal fun isInteractiveTerminal(console: java.io.Console? = System.console()): Boolean {
+    if (console == null) return false
+    return runCatching { console.javaClass.getMethod("isTerminal").invoke(console) as Boolean }.getOrDefault(true)
+}
+
+/** Whether bare MCP stdio startup should refuse because a human invoked the jar directly in a terminal. */
+internal fun shouldRefuseInteractiveStdio(args: Array<String>, sidecar: Boolean, interactive: Boolean): Boolean =
+    !sidecar && "--stdio" !in args && interactive
+
+/** Message printed when someone runs `java -jar fxloop-server.jar` directly in an interactive terminal. */
+internal fun ttyNotice(version: String = Versions.SERVER): String = """
+    fxloop-server $version: MCP mode speaks JSON-RPC over stdin/stdout and is launched by your IDE or coding agent, not directly from a terminal.
+
+      Already running your app?   java -jar fxloop-server.jar attach
+      Configure your MCP client:  java -jar fxloop-server.jar doctor --client=vscode   (or claude-code, cursor, codex, gemini)
+      All commands:               java -jar fxloop-server.jar --help
+
+    Pass --stdio if you really want to run the stdio MCP server in this terminal.
 """.trimIndent() + "\n"
 
 /** stdio MCP server entry point. stdout carries MCP frames only; all logging goes to stderr. */
@@ -198,6 +231,10 @@ fun main(args: Array<String>) {
     if (args.any { it == "--tool-reference" }) {
         print(toolReference(registry(Ctx(config.copy(webview = true)))))
         return
+    }
+    if (shouldRefuseInteractiveStdio(args, config.sidecar, isInteractiveTerminal())) {
+        System.err.print(ttyNotice())
+        exitProcess(1)
     }
     val log = LoggerFactory.getLogger("org.lab59.fxloop.server")
     val ctx = Ctx(config)
@@ -237,11 +274,41 @@ fun main(args: Array<String>) {
  * two minutes for the app's handshake (it starts alongside the app), then exits with the app or its parent.
  */
 private fun runSidecar(ctx: Ctx): Nothing {
-    ParentWatchdog.start { exitProcess(0) }
-    Runtime.getRuntime().addShutdownHook(Thread { ctx.shutdown() })
+    val liveDir = LiveSessionIndex.defaultDir()
+    var indexedPid = 0L
+    val cleanup = {
+        if (indexedPid > 0) LiveSessionIndex.removeIfDead(liveDir, indexedPid)
+        ctx.shutdown()
+    }
+    ParentWatchdog.start {
+        cleanup()
+        exitProcess(0)
+    }
+    Runtime.getRuntime().addShutdownHook(Thread { cleanup() })
     val viewer = ctx.ensureViewer(ctx.config.viewerPort ?: 0)
     System.err.println("[fxloop] CSS inspector: ${viewer.inspectUrl()} (also via Open CSS inspector in the dev bar)")
-    InspectorHelper.serve(ctx, ctx.session.fxloopDir.resolve("handshake.json"), AppSession.Mode.EMBEDDED, null,
-        System.currentTimeMillis() + 120_000)
+    val handshake = ctx.session.fxloopDir.resolve("handshake.json")
+    InspectorHelper.serve(ctx, handshake, AppSession.Mode.EMBEDDED, null,
+        System.currentTimeMillis() + 120_000, onHandshake = { hs ->
+            indexedPid = hs.pid
+            val descriptor = runCatching {
+                val lf = handshake.resolveSibling(LaunchDescriptor.FILE_NAME)
+                if (Files.isRegularFile(lf)) LaunchDescriptor.readFrom(lf) else null
+            }.getOrNull()
+            val projectDir = ctx.config.projectDir.toAbsolutePath().normalize().toString()
+            runCatching {
+                LiveSessionIndex.write(liveDir, LiveSession(
+                    pid = hs.pid,
+                    projectDir = projectDir,
+                    moduleDir = projectDir,
+                    workingDir = descriptor?.workingDir?.let { Path.of(it).toAbsolutePath().normalize().toString() } ?: projectDir,
+                    handshakePath = handshake.toAbsolutePath().normalize().toString(),
+                    mainClass = descriptor?.mainClass,
+                    mode = "embedded",
+                    startedAt = hs.startedAt,
+                ))
+            }
+        })
+    if (indexedPid > 0) LiveSessionIndex.removeIfDead(liveDir, indexedPid)
     exitProcess(0)
 }

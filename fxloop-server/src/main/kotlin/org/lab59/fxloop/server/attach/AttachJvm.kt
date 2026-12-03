@@ -59,7 +59,7 @@ object JvmScan {
     }
 
     /** Every local JVM in which JavaFX is running. */
-    fun javafxApps(): List<JvmFacts> = probeAll(list().map { it.pid }).filter { it.javafx }
+    fun javafxApps(timeoutMs: Long = PROBE_TIMEOUT_MS): List<JvmFacts> = probeAll(list().map { it.pid }, timeoutMs).filter { it.javafx }
 
     private fun read(pid: Long): JvmFacts {
         val vm = VirtualMachine.attach(pid.toString())

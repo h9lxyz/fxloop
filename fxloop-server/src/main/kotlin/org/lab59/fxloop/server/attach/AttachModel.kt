@@ -109,6 +109,7 @@ object AttachInference {
         listOf("out", "production", "classes"),
         listOf("out", "production", "resources"),
         listOf("bin", "main"),
+        listOf("bin"),
     )
 
     fun hasBuildFile(dir: Path): Boolean = BUILD_FILES.any { Files.isRegularFile(dir.resolve(it)) }
