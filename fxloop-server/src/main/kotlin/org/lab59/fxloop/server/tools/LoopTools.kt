@@ -8,6 +8,7 @@ import org.lab59.fxloop.launch.LaunchDescriptor
 import org.lab59.fxloop.protocol.Fcp
 import org.lab59.fxloop.protocol.Handshake
 import org.lab59.fxloop.protocol.Json
+import org.lab59.fxloop.protocol.LiveSessionIndex
 import org.lab59.fxloop.server.Config
 import org.lab59.fxloop.server.app.ActionNeeded
 import org.lab59.fxloop.server.app.AppSession
@@ -133,22 +134,33 @@ object LoopTools {
         }
 
         reg.tool("fx_connect_existing", "Connect existing", Kind.WRITE,
-            "Connect to an app started outside fxloop: mvn fxloop:run, gradle fxloopRun, or an IDE launch that called " +
-                "FxLoopDev.install(). fx_get_app_status finds these by itself; use this for a non-default handshake. Reads its " +
-                "owner-only handshake file. No supervision: restart is unavailable in this mode.",
+            "Connect to an app started with FXLoop outside this MCP session (`fxloop-server.jar attach`, `mvn fxloop:run`, " +
+                "`gradle fxloopRun`, or `FxLoopDev.install()`). `fx_get_app_status` discovers and takes over these automatically " +
+                "(including submodules and inspect-only sessions); use this only to pick a specific handshake file when several " +
+                "match or it is at a non-default path. Reads its owner-only handshake file. No supervision: restart is unavailable in this mode.",
             Schema.obj().str("handshakePath", "Handshake file (default target/fxloop/handshake.json)")) { a ->
-            val p = ctx.visuals.confine(a.path("handshakePath").asText("target/fxloop/handshake.json"))
-            val st = s.connectExisting(p, AppSession.Mode.EMBEDDED)
-            ok("connected (embedded) pid=${st.path("pid").asText()}", st)
+            val raw = a.path("handshakePath").asText("target/fxloop/handshake.json")
+            val candidate = LiveSessionIndex.canonical(ctx.config.projectDir.resolve(raw))
+            val indexed = s.matchingLiveSessions().firstOrNull { LiveSessionIndex.canonical(it.handshakeFile) == candidate }
+            val (p, mode) = if (indexed != null) {
+                val m = if (indexed.entry.mode.equals("attached", ignoreCase = true)) AppSession.Mode.ATTACHED else AppSession.Mode.EMBEDDED
+                indexed.handshakeFile to m
+            } else {
+                ctx.visuals.confine(raw) to AppSession.Mode.EMBEDDED
+            }
+            val st = s.connectExisting(p, mode)
+            ok("connected (${mode.name.lowercase()}) pid=${st.path("pid").asText()}", st)
         }
 
         reg.tool("fx_attach", "Attach to JVM", Kind.WRITE,
-            "List local JVMs (list=true) or attach the agent to a running JavaFX app by pid. Infers the project and " +
-                "source layout from the app's classpath (same as CLI 'attach'): CSS live reload, method-body HotSwap, " +
-                "watch mode and inspector Apply-to-file work automatically when the app runs from compiled build outputs; " +
-                "falls back to inspect-only when running from jars only. Restart is unavailable because FXLoop did not " +
-                "launch this JVM (use fx_start_app{takeOver:true} or fx_detach + fx_start_app to switch to an " +
-                "FXLoop-managed launch). JDK 21+ targets print a dynamic-agent warning (JEP 451).",
+            "List local JVMs (list=true) or attach the agent to a running JavaFX app by pid (if the app already runs " +
+                "under `fxloop-server.jar attach` or `fxloop:run`, `fx_get_app_status` takes over automatically, and " +
+                "`fx_attach` reuses its handshake). Infers the project and source layout from the app's classpath (same " +
+                "as CLI 'attach'): CSS live reload, method-body HotSwap, watch mode and inspector Apply-to-file work " +
+                "automatically when the app runs from compiled build outputs; falls back to inspect-only when running " +
+                "from jars only. Restart is unavailable because FXLoop did not launch this JVM (use " +
+                "fx_start_app{takeOver:true} or fx_detach + fx_start_app to switch to an FXLoop-managed launch). JDK 21+ " +
+                "targets print a dynamic-agent warning (JEP 451).",
             Schema.obj().integer("pid", "Target process id").bool("list", "List attachable JVMs")) { a ->
             if (!Config.attachAllowed) throw ToolException("DISABLED", "attach is disabled on this server (-Dfxloop.attach=false)", "use fx_start_app")
             if (a.path("list").asBoolean(false) || !a.hasNonNull("pid")) list() else attach(ctx, a["pid"].asLong())
@@ -300,6 +312,8 @@ object LoopTools {
     }
 
     private fun findLiveHandshake(ctx: Ctx, pid: Long, project: AttachProject?): Pair<Path, Handshake>? {
+        ctx.session.matchingLiveSessions().firstOrNull { it.handshake.pid == pid }
+            ?.let { return it.handshakeFile to it.handshake }
         val candidates = buildList {
             add(ctx.session.fxloopDir.resolve("handshake.json"))
             project?.let { p ->

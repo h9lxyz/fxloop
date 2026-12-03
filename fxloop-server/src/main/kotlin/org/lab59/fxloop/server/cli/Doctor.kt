@@ -331,9 +331,10 @@ object Doctor {
             while (p != null && !Files.exists(p.resolve(".git")) && n++ < 3) { p = p.parent; p?.let(::add) }
             add(env.workDir)
         }.distinct()
-        val states = McpClients.scan(roots, env.home)
+        val states = McpClients.scan(roots, env.home, env)
         val configured = states.filter { it.hasFxloop }
-        val broken = configured.filter { it.missingPaths.isNotEmpty() }
+        val broken = states.filter { it.hasProblems }
+        val detected = McpClients.detectClient(env.env)
         val jar = env.serverJar?.toString() ?: "/path/to/fxloop-server-all.jar"
         val explicit: List<McpClient> = when {
             clientArg == null -> emptyList()
@@ -341,30 +342,52 @@ object Doctor {
             else -> listOfNotNull(McpClient.parse(clientArg))
         }
         val snippetFor: List<McpClient> = explicit.ifEmpty {
-            if (configured.isNotEmpty()) emptyList()
-            else states.filter { it.file != null }.map { it.client }.ifEmpty { listOf(McpClient.CLAUDE_CODE) }
+            when {
+                broken.isNotEmpty() -> broken.map { it.client }
+                configured.isNotEmpty() -> emptyList()
+                detected != null -> listOf(detected)
+                else -> states.filter { it.file != null }.map { it.client }.ifEmpty { listOf(McpClient.CLAUDE_CODE) }
+            }
         }
         val java = javaCommand(env)
-        val snippets = snippetFor.map { cl -> mapOf("client" to cl.id, "file" to cl.file, "content" to McpClients.snippet(cl, jar, dir, env.home, env.windows, java)) }
+        val javaCmd = if (' ' in java) "\"$java\"" else java
+        val snippets = snippetFor.map { cl ->
+            mapOf("client" to cl.id, "file" to cl.file, "content" to McpClients.snippet(cl, jar, dir, env.home, env.windows, java, env.workDir))
+        }
         val data = mapOf(
-            "clients" to states.map { mapOf("client" to it.client.id, "file" to it.file?.toString(), "hasFxloop" to it.hasFxloop, "missingPaths" to it.missingPaths, "scope" to it.scope) },
+            "clients" to states.map {
+                mapOf(
+                    "client" to it.client.id, "file" to it.file?.toString(), "hasFxloop" to it.hasFxloop,
+                    "missingPaths" to it.missingPaths, "issues" to it.issues, "scope" to it.scope,
+                )
+            },
+            "detectedClient" to detected?.id,
             "snippets" to snippets,
         )
         if (clientArg != null && explicit.isEmpty()) return DoctorCheck("mcp-client", DoctorStatus.warn,
             "unknown client '$clientArg'", "use --client=${McpClient.entries.joinToString("|") { it.id }}|all", data)
         if (broken.isNotEmpty()) {
             val b = broken.first()
+            val detail = buildList {
+                if (b.missingPaths.isNotEmpty()) add("points at ${b.missingPaths.joinToString()}, which does not exist")
+                addAll(b.issues)
+            }.joinToString("; ")
+            val fix = if (b.scope != null) {
+                "fix the path in ${b.file} to the real jar (this one: $jar)"
+            } else {
+                "run: $javaCmd -jar \"$jar\" setup --client=${b.client.id} (or fix ${b.client.file})"
+            }
             return DoctorCheck("mcp-client", DoctorStatus.fail,
-                "${b.client.label} config ${b.file} points at ${b.missingPaths.joinToString()}, which does not exist",
-                "fix the path in ${b.client.file} to the real jar (this one: $jar)", data)
+                "${b.client.label} config ${b.file} $detail", fix, data)
         }
         if (configured.isNotEmpty()) return DoctorCheck("mcp-client", DoctorStatus.ok,
             "fxloop is registered for " + configured.joinToString(", ") { "${it.client.label} (${it.where})" }, data = data)
         val existing = states.filter { it.file != null }
+        val primary = snippetFor.first()
         return DoctorCheck("mcp-client", DoctorStatus.warn,
             if (existing.isEmpty()) "no MCP client config in the workspace (looked for ${McpClient.entries.joinToString(", ") { it.file }})"
             else "${existing.joinToString(", ") { it.client.label }} config found, but without an fxloop entry",
-            "add the snippet below to " + snippetFor.joinToString(" / ") { it.file } + " (--client=all for every client)", data)
+            "run: $javaCmd -jar \"$jar\" setup --client=${primary.id} (writes ${snippetFor.joinToString(" / ") { it.file }}; --client=all for every client)", data)
     }
 
     /**

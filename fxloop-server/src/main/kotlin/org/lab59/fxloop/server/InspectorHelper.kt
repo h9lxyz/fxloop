@@ -26,12 +26,15 @@ object InspectorHelper {
      * the handshake's pid decides.
      * @param onReady called once, when the helper first holds the app (connected, so the watcher is registered too) or
      * first steps aside for an agent session
+     * @param onHandshake called whenever a live current handshake is first observed for a PID (e.g. to register in the live-session index)
      */
     fun serve(ctx: Ctx, handshake: Path, mode: AppSession.Mode, descriptor: LaunchDescriptor?, startDeadline: Long,
-              stopped: () -> Boolean = { false }, appPid: Long? = null, republish: () -> Unit = {}, onReady: () -> Unit = {}): End {
+              stopped: () -> Boolean = { false }, appPid: Long? = null, republish: () -> Unit = {}, onReady: () -> Unit = {},
+              onHandshake: (Handshake) -> Unit = {}): End {
         val viewer = ctx.ensureViewer(ctx.config.viewerPort ?: 0)
         var yielded = false
         var seen = false
+        var seenPid = 0L
         var ready = false
         var nextRepublish = 0L
         while (!stopped()) {
@@ -54,6 +57,10 @@ object InspectorHelper {
                 continue
             }
             seen = true
+            if (current && hs != null && hs.pid != seenPid) {
+                seenPid = hs.pid
+                runCatching { onHandshake(hs) }.onFailure { log.debug("onHandshake failed: {}", it.message) }
+            }
             if (!ctx.session.connected && current) {
                 try {
                     ctx.session.connectExisting(handshake, mode, yieldToAgents = true, descriptor = descriptor)

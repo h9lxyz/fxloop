@@ -59,7 +59,7 @@ object JvmScan {
     }
 
     /** Every local JVM in which JavaFX is running. */
-    fun javafxApps(): List<JvmFacts> = probeAll(list().map { it.pid }).filter { it.javafx }
+    fun javafxApps(timeoutMs: Long = PROBE_TIMEOUT_MS): List<JvmFacts> = probeAll(list().map { it.pid }, timeoutMs).filter { it.javafx }
 
     /**
      * [pid] itself when it is a JVM; else the single JVM among its descendants (e.g. a wrapper like `xvfb-run` or a

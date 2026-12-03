@@ -39,10 +39,10 @@ the home directory except the server jar, `~/.fxloop/fxloop-server.jar`, plus th
    If the download fails (proxy, firewall), stop and tell the developer to put the jar at that path by any means.
 3. **JDK check.** Before writing anything, run `<java> -jar <jar> doctor --json` in the workspace and relay its lines.
    `FAIL` on the JDK (below 21, or a JRE) or `UnsupportedClassVersionError`: pick another JDK in item 1.
-4. **Register**, but not yet. The order is: detect (step 1) -> `fxloop.properties` (step 2) -> MCP config -> **one**
-   reload (step 3), so everything the server reads at startup exists before the reload. Write the MCP entry for the
-   agent you're running in, as in the MCP clients reference: `<java> -jar <absolute jar path>` (the doctor's
-   `--client=<name>` prints it filled in). Jar and java paths are per machine; say so in the report. Merge, don't replace.
+4. **Register**, but not yet. Order: detect (step 1) -> `fxloop.properties` (step 2) -> run
+   `<java> -jar <jar> setup --client=<claude-code|cursor|vscode|codex|gemini>` -> **one** reload (step 3), so the server
+   writes/merges/repairs the MCP config itself (never hand-edit JSON/TOML unless the client is unlisted; see the MCP
+   clients reference). Note machine-specific paths in the report.
 
 Windows: PowerShell, `curl.exe` for `curl`, `mvnw.cmd` / `gradlew.bat`, `& "<java>"` for a quoted java path. Write the
 jar as `"$HOME/.fxloop/fxloop-server.jar"` in every command, including the report: it works in bash, zsh and PowerShell.
@@ -88,9 +88,9 @@ optional line, not into the file: demo-data flags (`app-args=--seed`), `webview=
    agent, and that saying "continue" afterwards finishes the setup. Re-running this skill then skips everything already in place.
 1. `fx_get_app_status`. The first call compiles, works out the launch (`prepare: server`; `plugin` when the build has
    the FXLoop plugin), launches with the agent and connects. If the developer already runs the app themselves
-   (`mvn fxloop:run`, `gradle fxloopRun`, or an IDE launch with `FxLoopDev.install()`), it connects to that window
-   instead (`mode: embedded`). Don't stop it; restart isn't available there, so ask them to re-run when a change needs
-   one. A `--seed`-style flag in `app-args` applies here.
+   (`fxloop-server.jar attach`, `mvn fxloop:run`, `gradle fxloopRun`, or `FxLoopDev.install()`), it connects to that
+   window instead (and if an unattached app for this workspace is running, it reports its pid for `fx_attach` or `fx_start_app`).
+   Don't stop an external app; restart isn't available there, so ask them to re-run when a change needs one. A `--seed`-style flag in `app-args` applies here.
 2. `fx_take_screenshot label=connect-first-look` and show it. Cite the PNG path.
 3. If something fails, use the table below. Fix it, then `fx_start_app` (or `fx_restart_app` if it's running).
 

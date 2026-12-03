@@ -17,7 +17,8 @@ the build, and prints where the inspector is. Ctrl+C stops FXLoop; your app keep
 - The **CSS inspector** with `file:line` of each rule in your source stylesheets, "try it live" and *Apply to file…*.
 - **Stylesheet saves applied live**, in about a quarter of a second. `--watch=all` also hot-swaps Java method bodies on
   save.
-- An **agent session** can join the same window: ask your agent, and its first call connects to the running app. Its
+- An **agent session** can join the same window: ask your agent, and its first call (`fx_get_app_status`) discovers and
+  connects to the running app automatically — including across multi-module workspaces and inspect-only sessions. Its
   `fx_reload` hot-swaps method bodies. While it is connected, `attach` steps aside, and comes back when it leaves.
 
 ## Limits
@@ -35,7 +36,8 @@ the build, and prints where the inspector is. Ctrl+C stops FXLoop; your app keep
 - Tested on Linux with JDK 25. Windows and macOS are not verified yet.
 
 The agent stays in the app until it exits, listening on localhost only with a per-run token in an owner-only file
-([security](security.md)). Attaching needs the same OS user as the app.
+([security](security.md)). `attach` also records the live session in an owner-only index under `~/.fxloop/live/<pid>.json`
+so an MCP session started at the workspace root finds it automatically. Attaching needs the same OS user as the app.
 
 ## Options
 
