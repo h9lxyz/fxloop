@@ -149,7 +149,7 @@ function initTabs() {
     const panels = Array.from(container.querySelectorAll('[role="tabpanel"]'));
     if (!tablist || tabs.length === 0 || panels.length === 0) continue;
 
-    const selectTab = (selectedTab, { moveFocus = false } = {}) => {
+    const selectTab = (selectedTab, { moveFocus = false, scroll = true } = {}) => {
       for (const tab of tabs) {
         const isSelected = tab === selectedTab;
         tab.setAttribute("aria-selected", String(isSelected));
@@ -169,7 +169,7 @@ function initTabs() {
         }
       }
 
-      if (typeof selectedTab.scrollIntoView === "function") {
+      if (scroll && tablist.scrollWidth > tablist.clientWidth && typeof selectedTab.scrollIntoView === "function") {
         try {
           selectedTab.scrollIntoView({ block: "nearest", inline: "nearest", container: "nearest" });
         } catch {
@@ -182,9 +182,9 @@ function initTabs() {
       }
     };
 
-    // Initial tab state sync
+    // Initial tab state sync without scrolling the page
     const initialTab = tabs.find((t) => t.getAttribute("aria-selected") === "true") || tabs[0];
-    selectTab(initialTab);
+    selectTab(initialTab, { scroll: false });
 
     for (const tab of tabs) {
       tab.addEventListener("click", () => selectTab(tab));
