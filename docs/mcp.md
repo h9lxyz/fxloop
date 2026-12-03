@@ -31,17 +31,20 @@ To register it manually:
    curl -fsSL --create-dirs -o "$HOME/.fxloop/fxloop-server.jar" https://github.com/h9lxyz/fxloop/releases/latest/download/fxloop-server-all.jar
    ```
 
-2. Print the exact config for your client (with the right `java` path filled in) and add it to the project:
+2. Write (or merge/repair) the config for your client in the project root with the verified `java` and jar paths:
 
    ```sh
-   java -jar "$HOME/.fxloop/fxloop-server.jar" doctor --client=<claude-code|cursor|vscode|codex|gemini>
+   java -jar "$HOME/.fxloop/fxloop-server.jar" setup --client=<claude-code|cursor|vscode|codex|gemini>
    ```
 
-   For Claude Code, you can register it directly with:
+   For Claude Code you can also register directly with:
 
    ```sh
    claude mcp add -s project fxloop -- java -jar '${HOME}/.fxloop/fxloop-server.jar'
    ```
+
+   For VS Code (user profile, after downloading the jar), click [install in VS Code](https://vscode.dev/redirect/mcp/install?name=fxloop&config=%7B%22type%22%3A%22stdio%22%2C%22command%22%3A%22java%22%2C%22args%22%3A%5B%22-jar%22%2C%22%24%7BuserHome%7D%2F.fxloop%2Ffxloop-server.jar%22%5D%2C%22cwd%22%3A%22%24%7BworkspaceFolder%7D%22%2C%22env%22%3A%7B%22FXLOOP_PROJECT_DIR%22%3A%22%24%7BworkspaceFolder%7D%22%7D%7D)
+   or run `code --add-mcp '{"name":"fxloop","type":"stdio","command":"java","args":["-jar","${userHome}/.fxloop/fxloop-server.jar"],"cwd":"${workspaceFolder}","env":{"FXLOOP_PROJECT_DIR":"${workspaceFolder}"}}'`.
 
 Config snippets for all supported clients are in the
 [MCP clients reference](../fxloop-skills/skills/fxloop-connect/references/mcp-clients.md). Add

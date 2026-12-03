@@ -39,10 +39,10 @@ the home directory except the server jar, `~/.fxloop/fxloop-server.jar`, plus th
    If the download fails (proxy, firewall), stop and tell the developer to put the jar at that path by any means.
 3. **JDK check.** Before writing anything, run `<java> -jar <jar> doctor --json` in the workspace and relay its lines.
    `FAIL` on the JDK (below 21, or a JRE) or `UnsupportedClassVersionError`: pick another JDK in item 1.
-4. **Register**, but not yet. The order is: detect (step 1) -> `fxloop.properties` (step 2) -> MCP config -> **one**
-   reload (step 3), so everything the server reads at startup exists before the reload. Write the MCP entry for the
-   agent you're running in, as in the MCP clients reference: `<java> -jar <absolute jar path>` (the doctor's
-   `--client=<name>` prints it filled in). Jar and java paths are per machine; say so in the report. Merge, don't replace.
+4. **Register**, but not yet. Order: detect (step 1) -> `fxloop.properties` (step 2) -> run
+   `<java> -jar <jar> setup --client=<claude-code|cursor|vscode|codex|gemini>` -> **one** reload (step 3), so the server
+   writes/merges/repairs the MCP config itself (never hand-edit JSON/TOML unless the client is unlisted; see the MCP
+   clients reference). Note machine-specific paths in the report.
 
 Windows: PowerShell, `curl.exe` for `curl`, `mvnw.cmd` / `gradlew.bat`, `& "<java>"` for a quoted java path. Write the
 jar as `"$HOME/.fxloop/fxloop-server.jar"` in every command, including the report: it works in bash, zsh and PowerShell.

@@ -1,14 +1,21 @@
 # Registering the FXLoop MCP server
 
-The server is the jar at `~/.fxloop/fxloop-server.jar` (downloaded in step 0). Every client gets the same command,
-`java -jar <absolute jar path>`. When step 0 found Java through mise, SDKMAN, asdf or the IDE instead of `PATH`, put
-that absolute `java` path in `command` in place of `java` (`doctor --client=<name>` prints it that way).
-The paths are per machine, so tell the developer the file shouldn't be committed. Use a
-client's home variable only where it is known to expand it (Claude Code, Cursor, VS Code); elsewhere write the absolute
-path. The server runs in the workspace when the client starts it there; otherwise add `FXLOOP_PROJECT_DIR`.
+Prefer letting the server jar write the config file instead of editing JSON/TOML by hand:
 
-Merge into an existing file; never drop other servers. If an `fxloop` entry already exists with the same command,
-leave it.
+```sh
+java -jar "$HOME/.fxloop/fxloop-server.jar" setup --client=<claude-code|cursor|vscode|codex|gemini>
+```
+
+`setup` creates or merges the client's config file in the workspace root (preserving other servers, repairing broken
+`fxloop` entries, and filling in the verified JDK 21+ `java` executable and jar path). Use `--force` to replace an
+existing valid `fxloop` entry, or `--dry-run` to preview.
+
+When editing manually, every client gets `java -jar <jar path>` (with the absolute `java` path from step 0 if `java`
+on `PATH` is not a JDK 21+). Use a client's home variable only where it is known to expand it (`${HOME}` /
+`${USERPROFILE}` in Claude Code; `${userHome}` in Cursor and VS Code); never write `~/` or `${HOME}` in VS Code,
+Codex, or Gemini. Tell the developer if the file holds machine-specific paths so it isn't committed.
+
+Merge into an existing file; never drop other servers. If a valid `fxloop` entry already exists, leave it.
 
 ## Which client
 
@@ -59,6 +66,8 @@ Windows: `HOME` is often unset. Use `${USERPROFILE}` instead, or the absolute pa
 
 ## VS Code — `.vscode/mcp.json`
 
+Top-level key is `servers` (not `mcpServers`), `type` is `"stdio"`, and home uses `${userHome}` (not `${HOME}` or `~/`).
+
 ```json
 {
   "servers": {
@@ -66,10 +75,17 @@ Windows: `HOME` is often unset. Use `${USERPROFILE}` instead, or the absolute pa
       "type": "stdio",
       "command": "java",
       "args": ["-jar", "${userHome}/.fxloop/fxloop-server.jar"],
+      "cwd": "${workspaceFolder}",
       "env": { "FXLOOP_PROJECT_DIR": "${workspaceFolder}" }
     }
   }
 }
+```
+
+For user-profile registration in VS Code (when `java` is on `PATH`), you can also run:
+
+```sh
+code --add-mcp '{"name":"fxloop","type":"stdio","command":"java","args":["-jar","${userHome}/.fxloop/fxloop-server.jar"],"cwd":"${workspaceFolder}","env":{"FXLOOP_PROJECT_DIR":"${workspaceFolder}"}}'
 ```
 
 ## Codex CLI — `config.toml`

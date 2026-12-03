@@ -302,4 +302,91 @@ class DoctorTest {
         assertThat(Doctor.summary(checks)).startsWith("doctor:")
         assertThat(Files.walk(dir).use { s -> s.map { it.toString() }.sorted().toList() }).isEqualTo(before)
     }
+
+    @Test
+    fun `strict per-client MCP validation catches common VS Code and variable mistakes`(@TempDir dir: Path) {
+        pom(dir)
+        val home = Files.createDirectories(dir.resolve("home"))
+        val jar = Files.createDirectories(home.resolve(".fxloop")).resolve("fxloop-server.jar").also { Files.writeString(it, "x") }
+        val e = env(dir, jar = jar)
+        val vsFile = Files.createDirectories(dir.resolve(".vscode")).resolve("mcp.json")
+
+        // 1. invalid JSON fails with syntax message
+        Files.writeString(vsFile, "{ not valid json")
+        val invalid = run(dir, e)["mcp-client"]!!
+        assertThat(invalid.status).isEqualTo(DoctorStatus.fail)
+        assertThat(invalid.summary).contains("invalid JSON")
+        assertThat(invalid.fix).contains("setup --client=vscode")
+
+        // 2. wrong top-level key ("mcpServers" instead of "servers")
+        Files.writeString(vsFile, """{"mcpServers":{"fxloop":{"type":"stdio","command":"java","args":["-jar","${'$'}{userHome}/.fxloop/fxloop-server.jar"]}}}""")
+        val wrongKey = run(dir, e)["mcp-client"]!!
+        assertThat(wrongKey.status).isEqualTo(DoctorStatus.fail)
+        assertThat(wrongKey.summary).contains("\"mcpServers\"").contains("\"servers\"")
+
+        // 3. missing "type": "stdio"
+        Files.writeString(vsFile, """{"servers":{"fxloop":{"command":"java","args":["-jar","${'$'}{userHome}/.fxloop/fxloop-server.jar"]}}}""")
+        val noType = run(dir, e)["mcp-client"]!!
+        assertThat(noType.status).isEqualTo(DoctorStatus.fail)
+        assertThat(noType.summary).contains("missing \"type\": \"stdio\"")
+
+        // 4. unsupported ${HOME} and ~/ variables in VS Code
+        Files.writeString(vsFile, """{"servers":{"fxloop":{"type":"stdio","command":"java","args":["-jar","${'$'}{HOME}/.fxloop/fxloop-server.jar"]}}}""")
+        val badHomeVar = run(dir, e)["mcp-client"]!!
+        assertThat(badHomeVar.status).isEqualTo(DoctorStatus.fail)
+        assertThat(badHomeVar.summary).contains("\${HOME}").contains("\${userHome}")
+
+        Files.writeString(vsFile, """{"servers":{"fxloop":{"type":"stdio","command":"java","args":["-jar","~/.fxloop/fxloop-server.jar"]}}}""")
+        val tilde = run(dir, e)["mcp-client"]!!
+        assertThat(tilde.status).isEqualTo(DoctorStatus.fail)
+        assertThat(tilde.summary).contains("~ is not expanded")
+
+        // 5. command with inline arguments or missing path or JDK 17 on disk
+        Files.writeString(vsFile, """{"servers":{"fxloop":{"type":"stdio","command":"java -jar ${json(jar)}","args":[]}}}""")
+        val inlineArgs = run(dir, e)["mcp-client"]!!
+        assertThat(inlineArgs.status).isEqualTo(DoctorStatus.fail)
+        assertThat(inlineArgs.summary).contains("command includes arguments")
+
+        val oldJdk = Files.createDirectories(dir.resolve("jdk17"))
+        Files.writeString(oldJdk.resolve("release"), "JAVA_VERSION=\"17.0.10\"\n")
+        val oldJava = Files.createDirectories(oldJdk.resolve("bin")).resolve("java").also { Files.writeString(it, "") }
+        Files.writeString(vsFile, """{"servers":{"fxloop":{"type":"stdio","command":"${json(oldJava)}","args":["-jar","${'$'}{userHome}/.fxloop/fxloop-server.jar"]}}}""")
+        val jdk17 = run(dir, e)["mcp-client"]!!
+        assertThat(jdk17.status).isEqualTo(DoctorStatus.fail)
+        assertThat(jdk17.summary).contains("Java 17.0.10")
+
+        // 6. valid JSONC (comments + trailing comma) passes
+        Files.writeString(
+            vsFile,
+            """
+            {
+              // VS Code allows comments and trailing commas
+              "servers": {
+                "fxloop": {
+                  "type": "stdio",
+                  "command": "java",
+                  "args": ["-jar", "${'$'}{userHome}/.fxloop/fxloop-server.jar",],
+                  "cwd": "${'$'}{workspaceFolder}",
+                  "env": { "FXLOOP_PROJECT_DIR": "${'$'}{workspaceFolder}", },
+                },
+              },
+            }
+            """.trimIndent(),
+        )
+        assertThat(run(dir, e)["mcp-client"]!!.status).isEqualTo(DoctorStatus.ok)
+    }
+
+    @Test
+    fun `doctor detects host client from environment instead of always defaulting to Claude Code`(@TempDir dir: Path) {
+        pom(dir)
+        val home = Files.createDirectories(dir.resolve("home"))
+        val jar = Files.createDirectories(home.resolve(".fxloop")).resolve("fxloop-server.jar").also { Files.writeString(it, "x") }
+        val vsEnv = env(dir, vars = mapOf("DISPLAY" to ":0", "VSCODE_PID" to "1234"), jar = jar)
+        val c = run(dir, vsEnv)["mcp-client"]!!
+        assertThat(c.status).isEqualTo(DoctorStatus.warn)
+        assertThat(c.fix).contains("setup --client=vscode").contains(".vscode/mcp.json")
+        assertThat(c.data!!["detectedClient"]).isEqualTo("vscode")
+        @Suppress("UNCHECKED_CAST") val snips = c.data!!["snippets"] as List<Map<String, String>>
+        assertThat(snips.map { it["client"] }).containsExactly("vscode")
+    }
 }

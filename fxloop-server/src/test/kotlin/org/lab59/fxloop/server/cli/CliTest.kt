@@ -91,7 +91,7 @@ class CliTest {
     @Test
     fun usageNamesEveryCommand() {
         val u = org.lab59.fxloop.server.usage()
-        assertThat(u).contains("--version").contains("doctor").contains("--seed-local-repo").contains("--tool-reference").contains("INSTALL.md")
+        assertThat(u).contains("--version").contains("doctor").contains("setup").contains("--seed-local-repo").contains("--tool-reference").contains("INSTALL.md")
     }
 
     @Test

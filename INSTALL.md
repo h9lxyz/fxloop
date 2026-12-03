@@ -68,15 +68,16 @@ the lines to the developer and act on them:
 
 ## 4. Register the server with your agent
 
-Run the doctor for the client you are running in and paste what it prints into the file it names. It has the real
-paths and the right `java` filled in:
+Let the server write or merge the config file for your client (it fills in the verified `java` and jar paths, preserves
+other servers, and repairs broken `fxloop` entries; omit `--client` inside VS Code, Cursor, Claude Code, Codex, or
+Gemini to auto-detect):
 
 ```sh
-java -jar "$HOME/.fxloop/fxloop-server.jar" doctor --client=<claude-code|cursor|vscode|codex|gemini>
+java -jar "$HOME/.fxloop/fxloop-server.jar" setup --client=<claude-code|cursor|vscode|codex|gemini>
 ```
 
-Merge into an existing file and never drop other servers; an `fxloop` entry that is already there stays. The server
-runs in the client's working directory; `FXLOOP_PROJECT_DIR` is only needed where the client starts it elsewhere.
+Run `doctor` afterwards if you want to verify the file (`doctor` validates JSON syntax, VS Code's `servers` / `type`
+fields, client-supported variables, `java` command, and jar path without writing).
 
 | Client | File (project root unless noted) | Reload after writing |
 |---|---|---|
@@ -88,13 +89,19 @@ runs in the client's working directory; `FXLOOP_PROJECT_DIR` is only needed wher
 | Anything else | Its stdio MCP server config | Its own reload |
 
 Whatever the client, the entry is a stdio server whose command is the `java` from step 1 (`java` or its absolute
-path) with the arguments `-jar <jar path>`; the examples below assume `java` is on `PATH`. For Claude Code, this
-command writes `.mcp.json` (Claude Code may refuse to write that file directly); on Windows write `${USERPROFILE}` for
-`${HOME}`:
+path) with the arguments `-jar <jar path>`; the one-liners below assume `java` is on `PATH`.
 
-```sh
-claude mcp add -s project fxloop -- java -jar '${HOME}/.fxloop/fxloop-server.jar'
-```
+- **Claude Code** (writes `.mcp.json` via the CLI; on Windows write `${USERPROFILE}` for `${HOME}`):
+
+  ```sh
+  claude mcp add -s project fxloop -- java -jar '${HOME}/.fxloop/fxloop-server.jar'
+  ```
+
+- **VS Code** (user-profile install after step 2: [install in VS Code](https://vscode.dev/redirect/mcp/install?name=fxloop&config=%7B%22type%22%3A%22stdio%22%2C%22command%22%3A%22java%22%2C%22args%22%3A%5B%22-jar%22%2C%22%24%7BuserHome%7D%2F.fxloop%2Ffxloop-server.jar%22%5D%2C%22cwd%22%3A%22%24%7BworkspaceFolder%7D%22%2C%22env%22%3A%7B%22FXLOOP_PROJECT_DIR%22%3A%22%24%7BworkspaceFolder%7D%22%7D%7D), or via CLI):
+
+  ```sh
+  code --add-mcp '{"name":"fxloop","type":"stdio","command":"java","args":["-jar","${userHome}/.fxloop/fxloop-server.jar"],"cwd":"${workspaceFolder}","env":{"FXLOOP_PROJECT_DIR":"${workspaceFolder}"}}'
+  ```
 
 <details>
 <summary>The entry for each client</summary>
@@ -126,7 +133,7 @@ Cursor, `.cursor/mcp.json`:
 }
 ```
 
-VS Code, `.vscode/mcp.json` (top-level key `servers`, plus `type`):
+VS Code, `.vscode/mcp.json` (top-level key `servers`, plus `type` and `cwd`):
 
 ```json
 {
@@ -135,6 +142,7 @@ VS Code, `.vscode/mcp.json` (top-level key `servers`, plus `type`):
       "type": "stdio",
       "command": "java",
       "args": ["-jar", "${userHome}/.fxloop/fxloop-server.jar"],
+      "cwd": "${workspaceFolder}",
       "env": { "FXLOOP_PROJECT_DIR": "${workspaceFolder}" }
     }
   }
