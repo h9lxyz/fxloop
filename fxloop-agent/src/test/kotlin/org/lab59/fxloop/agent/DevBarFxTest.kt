@@ -335,9 +335,71 @@ class DevBarFxTest {
     }
 
     @Test
-    fun disconnectReleasesTheLock() {
+    fun disconnectReleasesTheLockAndHidesBarWithoutStandaloneOption() {
         fx { rt.bar.applyState(state("on") { putObject("lock").put("remainingMs", 10_000) }) }
         rt.onDisconnected()
         assertThat(rt.human.locked).isFalse()
+        assertThat(fx { rt.bar.describe() }.path("rendered").asInt()).isZero()
+    }
+
+    @Test
+    fun barSeparatesErrorRedFromNoticeAmberAndDismissesWithButton() {
+        val notice = fx {
+            rt.bar.applyState(
+                state("on") {
+                    putArray("actionNeeded").addObject()
+                        .put("kind", "restartExternal")
+                        .put("reason", "Restart the app to apply · fields added in EditForm")
+                        .put("next", "FXLoop did not launch this JVM")
+                        .put("button", "takeOver")
+                        .put("severity", "warn")
+                },
+            )
+        }
+        assertThat(notice.path("tone").asText()).isEqualTo("notice")
+        fx {
+            val bar = bar()
+            assertThat(bar.styleClass).contains("notice").doesNotContain("action")
+            val buttons = bar.lookupAll(".fxl-btn").filterIsInstance<Button>().filter { it.isManaged }
+            assertThat(buttons.map { it.text }).contains("Run with FXLoop")
+            val dismiss = buttons.single { "dismiss" in it.styleClass }
+            dismiss.fire()
+        }
+        val dismissed = fx { rt.bar.describe() }
+        assertThat(dismissed.path("tone").asText()).isEqualTo("idle")
+        assertThat(dismissed.path("texts").path("actionNeeded")).isEmpty()
+
+        // real error uses the red "action" tone (even when severity is omitted for N-1 compatibility)
+        val err = fx {
+            rt.bar.applyState(
+                state("on") {
+                    putArray("actionNeeded").addObject()
+                        .put("kind", "compileError")
+                        .put("reason", "Compile error · Foo.java:10")
+                        .put("next", "Fix the error and save")
+                },
+            )
+        }
+        assertThat(err.path("tone").asText()).isEqualTo("action")
+        fx { assertThat(bar().styleClass).contains("action").doesNotContain("notice") }
+
+        // in sidecar mode (no agent session), takeOver button falls back to "Copy reason"
+        fx {
+            rt.bar.applyState(
+                state("on", "shared") {
+                    put("sidecar", true)
+                    putArray("actionNeeded").addObject()
+                        .put("kind", "restartExternal")
+                        .put("reason", "Restart the app to apply · pom.xml changed")
+                        .put("next", "FXLoop did not launch this JVM")
+                        .put("button", "takeOver")
+                        .put("severity", "warn")
+                },
+            )
+        }
+        fx {
+            val buttons = bar().lookupAll(".fxl-btn").filterIsInstance<Button>().filter { it.isManaged }
+            assertThat(buttons.map { it.text }).contains("Copy reason").doesNotContain("Run with FXLoop")
+        }
     }
 }

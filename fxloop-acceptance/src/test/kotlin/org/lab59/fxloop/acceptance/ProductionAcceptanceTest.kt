@@ -112,7 +112,7 @@ class ProductionAcceptanceTest {
 /** PRD 03 §3 attach mode against a JVM fxloop did not launch. */
 class AttachAcceptanceTest {
     @Test
-    fun `attach to a running app, act read-only, and refuse restart`() {
+    fun `attach infers project for CSS and HotSwap reload, refuses restart, and can switch to managed launch`() {
         Harness().use { h ->
             val d = h.ctx.session.build.prepare()
             val cmd = buildList {
@@ -131,12 +131,87 @@ class AttachAcceptanceTest {
                 val javaPid = awaitJavaChild(p)
                 Thread.sleep(2500)
                 val st = h.ok("fx_attach", args("pid" to javaPid))
-                assertThat(st["mode"].asText()).isEqualTo("attached")
+                assertThat(st["mode"].asText()).isEqualTo("embedded")
                 assertThat(h.prop("#statusLabel", "text").asText()).isEqualTo("3 contacts")
-                assertThat(h.err("fx_restart_app")["code"].asText()).isEqualTo("NOT_SUPERVISED")
-                assertThat(h.err("fx_reload")["code"].asText()).isEqualTo("RELOAD_UNAVAILABLE")
+
+                // CSS live reload works after MCP fx_attach
+                h.edit(Harness.CSS) { "$it\n#statusLabel { -fx-text-fill: #123456; }\n" }
+                val cssReload = h.ok("fx_reload", args("files" to listOf(Harness.CSS), "visualDiff" to false))
+                assertThat(cssReload["tiersApplied"].any { it["tier"].asText() == "css" }).describedAs(cssReload.toString()).isTrue()
+                assertThat(h.ok("fx_explain_style", args("query" to "#statusLabel", "property" to "-fx-text-fill"))["items"][0]["value"].asText())
+                    .isEqualTo("#123456ff")
+
+                // Java method-body HotSwap works after MCP fx_attach
+                h.edit(Harness.CONTROLLER) { it.replace("new Contact(nameField.getText(),", "new Contact(nameField.getText() + \"!\",") }
+                val swap = h.ok("fx_reload", args("files" to listOf(Harness.CONTROLLER)))
+                assertThat(swap["tiersApplied"].first { it["tier"].asText() == "hotswap" }["details"]["ok"].asBoolean()).isTrue()
+
+                // Restart is still refused because FXLoop did not launch this JVM
+                val restartErr = h.err("fx_restart_app")
+                assertThat(restartErr["code"].asText()).isEqualTo("NOT_SUPERVISED")
+
+                // Escape hatch: takeOver detaches without killing the external JVM and launches a supervised copy
+                val taken = h.ok("fx_start_app", args("takeOver" to true))
+                assertThat(taken["mode"].asText()).isEqualTo("launched")
+                assertThat(taken["detachedPid"].asLong()).isEqualTo(javaPid)
+                assertThat(taken["pid"].asLong()).isNotEqualTo(javaPid)
+                assertThat(ProcessHandle.of(javaPid).map { it.isAlive }.orElse(false))
+                    .describedAs("takeOver leaves the external JVM running").isTrue()
             } finally {
                 ProcessTree.kill(p) // the test owns this tree; attach itself never kills foreign JVMs
+            }
+        }
+    }
+
+    @Test
+    fun `attach to a jar-only app falls back to inspect-only mode with amber notice on reload`() {
+        Harness().use { h ->
+            val d = h.ctx.session.build.prepare()
+            val classes = java.nio.file.Path.of(d.outputDir)
+            val jar = Files.createTempFile("fxloop-app-", ".jar")
+            try {
+                java.util.jar.JarOutputStream(Files.newOutputStream(jar)).use { jos ->
+                    Files.walk(classes).use { s ->
+                        s.filter { Files.isRegularFile(it) }.forEach { f ->
+                            val name = classes.relativize(f).toString().replace('\\', '/')
+                            jos.putNextEntry(java.util.zip.ZipEntry(name))
+                            Files.copy(f, jos)
+                            jos.closeEntry()
+                        }
+                    }
+                }
+                val cmd = buildList {
+                    if (System.getenv("FXLOOP_ACCEPTANCE_HEADLESS") != "none") addAll(listOf("xvfb-run", "-a"))
+                    add(AppSession.javaExecutable())
+                    add("-XX:+EnableDynamicAgentLoading")
+                    add(Harness.RUN_MARKER)
+                    add("-cp")
+                    add((listOf(jar.toString()) + d.classpath).joinToString(File.pathSeparator))
+                    add(d.mainClass)
+                    add("--seed")
+                }
+                val p = ProcessTree.track(ProcessBuilder(cmd).directory(h.project.toFile()).redirectErrorStream(true)
+                    .redirectOutput(h.project.resolve("attached-jar.log").toFile()).start())
+                try {
+                    val javaPid = awaitJavaChild(p)
+                    Thread.sleep(2500)
+                    val st = h.ok("fx_attach", args("pid" to javaPid))
+                    assertThat(st["mode"].asText()).isEqualTo("attached")
+                    assertThat(st["inspectOnlyReason"].asText()).contains("jars")
+                    assertThat(h.prop("#statusLabel", "text").asText()).isEqualTo("3 contacts")
+                    assertThat(h.err("fx_reload")["code"].asText()).isEqualTo("RELOAD_UNAVAILABLE")
+                    val action = h.ok("fx_get_app_status")["actionNeeded"][0]
+                    assertThat(action["kind"].asText()).isEqualTo("attachedEdits")
+                    assertThat(action["severity"].asText()).isEqualTo("warn")
+                    assertThat(action["button"].asText()).isEqualTo("takeOver")
+                    val detached = h.ok("fx_detach")
+                    assertThat(detached["detached"].asBoolean()).isTrue()
+                    assertThat(detached["previousPid"].asLong()).isEqualTo(javaPid)
+                } finally {
+                    ProcessTree.kill(p)
+                }
+            } finally {
+                Files.deleteIfExists(jar)
             }
         }
     }

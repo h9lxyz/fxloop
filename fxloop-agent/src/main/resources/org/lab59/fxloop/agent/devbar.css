@@ -32,6 +32,10 @@
     -fx-background-color: rgba(130, 82, 10, 0.95);
 }
 
+#fxloop-bar.notice {
+    -fx-background-color: rgba(124, 77, 12, 0.95);
+}
+
 #fxloop-bar.action {
     -fx-background-color: rgba(148, 36, 36, 0.95);
 }
@@ -52,7 +56,8 @@
     -fx-background-color: #9aa0a6;
 }
 
-#fxloop-bar.driving .fxl-dot {
+#fxloop-bar.driving .fxl-dot,
+#fxloop-bar.notice .fxl-dot {
     -fx-background-color: #ffd166;
 }
 
@@ -189,6 +194,16 @@
     -fx-min-height: 3;
     -fx-pref-height: 3;
     -fx-max-height: 3;
+}
+
+#fxloop-bar .dismiss .fxl-icon {
+    -fx-shape: "M1 0 L5 4 L9 0 L10 1 L6 5 L10 9 L9 10 L5 6 L1 10 L0 9 L4 5 L0 1 Z";
+    -fx-min-width: 8;
+    -fx-pref-width: 8;
+    -fx-max-width: 8;
+    -fx-min-height: 8;
+    -fx-pref-height: 8;
+    -fx-max-height: 8;
 }
 
 /* ---- the ⋯ menu (a ContextMenu; its skin carries the menu's id) ---- */

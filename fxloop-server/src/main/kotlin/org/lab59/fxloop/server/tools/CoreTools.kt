@@ -82,10 +82,23 @@ object CoreTools {
         reg.tool("fx_start_app", "Start app", Kind.WRITE,
             "Build (compile + launch descriptor) and launch the app with the fxloop agent; waits for the FCP handshake. " +
                 "When the developer already runs it from this project (fxloop:run, fxloopRun, FxLoopDev.install()), connects " +
-                "to that instead (no restart in that mode). Error if already running.", Schema.obj()) {
-            s.start()
-            if (s.mode == org.lab59.fxloop.server.app.AppSession.Mode.EMBEDDED) ok("connected to the app the developer is running (pid ${s.pid})", s.status())
-            else ok("started in ${s.lastStartupMs} ms", s.status().put("startupMs", s.lastStartupMs))
+                "to that instead (no restart in that mode). Pass takeOver=true to detach from an attached/embedded app " +
+                "(leaving its window running) and launch an FXLoop-managed copy with full FXML live-swap and automatic " +
+                "restart+replay. Error if already running (unless takeOver=true from an attached/embedded app).",
+            Schema.obj().bool("takeOver", "Detach from an attached/embedded app and launch an FXLoop-managed copy (default false)")) { a ->
+            val takeOver = a.path("takeOver").asBoolean(false)
+            var detachedPid: Long? = null
+            if (takeOver && s.mode != org.lab59.fxloop.server.app.AppSession.Mode.LAUNCHED &&
+                (s.connected || s.state == org.lab59.fxloop.server.app.AppSession.State.RUNNING)) {
+                val d = s.detach()
+                if (d.path("detached").asBoolean()) detachedPid = d.path("previousPid").takeIf { it.isIntegralNumber }?.asLong()
+            }
+            s.start(ignoreOutside = takeOver)
+            val st = s.status()
+            if (detachedPid != null) st.put("detachedPid", detachedPid)
+            if (s.mode == org.lab59.fxloop.server.app.AppSession.Mode.EMBEDDED) ok("connected to the app the developer is running (pid ${s.pid})", st)
+            else ok((if (detachedPid != null) "detached from pid $detachedPid and " else "") + "started in ${s.lastStartupMs} ms",
+                st.put("startupMs", s.lastStartupMs))
         }
 
         reg.tool("fx_restart_app", "Restart app", Kind.DESTRUCTIVE,

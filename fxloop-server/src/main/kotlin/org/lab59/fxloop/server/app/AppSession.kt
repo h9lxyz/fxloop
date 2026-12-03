@@ -37,12 +37,17 @@ class AppSession(val config: Config) {
     private val restartListeners = ArrayList<() -> Unit>()
     private val eventListeners = java.util.concurrent.CopyOnWriteArrayList<(String, JsonNode) -> Unit>()
     private val connectedListeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+    private val detachedListeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+    private val detachedPids = HashSet<Long>()
 
     @Volatile var state = State.NEW
         private set
     @Volatile var mode = Mode.LAUNCHED
         private set
     @Volatile var descriptor: LaunchDescriptor? = null
+        private set
+    /** Why an attached session fell back to inspect-only (e.g. "it runs from jars only"), or null when reloadable. */
+    @Volatile var inspectOnlyReason: String? = null
         private set
     @Volatile var lastStartupMs = 0L
         private set
@@ -81,6 +86,11 @@ class AppSession(val config: Config) {
         connectedListeners += listener
     }
 
+    /** Called after [detach] disconnected from an embedded or attached app. */
+    fun onDetached(listener: () -> Unit) {
+        detachedListeners += listener
+    }
+
     /** Implicit start on first use (PRD 01 §14 Q1). Returns true when this call started the app. */
     @Synchronized
     fun ensureStarted(): Boolean {
@@ -112,22 +122,30 @@ class AppSession(val config: Config) {
     fun call(method: String, params: ObjectNode = Json.obj(), timeoutMs: Long = FcpClient.DEFAULT_TIMEOUT_MS): JsonNode =
         fcp().request(method, params, timeoutMs)
 
-    /** @param reuseDescriptor skip the build-tool prepare and relaunch from the last `launch.json` (reload restart fast path) */
+    /**
+     * @param reuseDescriptor skip the build-tool prepare and relaunch from the last `launch.json` (reload restart fast path)
+     * @param ignoreOutside launch a fresh FXLoop-supervised copy even when an external app's handshake is live
+     */
     @Synchronized
-    fun start(reuseDescriptor: Boolean = false) {
+    fun start(reuseDescriptor: Boolean = false, ignoreOutside: Boolean = false) {
         refreshExit()
         if (state == State.RUNNING || state == State.STARTING) {
-            throw ToolException("ALREADY_RUNNING", "the application is already running (pid $pid)", "use fx_restart_app to relaunch")
+            throw ToolException("ALREADY_RUNNING", "the application is already running (pid $pid)",
+                if (mode == Mode.LAUNCHED) "use fx_restart_app to relaunch"
+                else "use fx_start_app{takeOver:true} (or fx_detach + fx_start_app) to switch to an FXLoop-managed launch")
         }
-        runningOutside()?.let { hs ->
-            log.info("connecting to the app already running from this project (pid {}, {})", hs.second.pid, hs.second.mode)
-            connectExisting(hs.first, Mode.EMBEDDED)
-            return
+        if (!ignoreOutside) {
+            runningOutside()?.let { hs ->
+                log.info("connecting to the app already running from this project (pid {}, {})", hs.second.pid, hs.second.mode)
+                connectExisting(hs.first, Mode.EMBEDDED)
+                return
+            }
         }
         val t0 = System.currentTimeMillis()
         killProcess() // leftovers of a crashed launch (wrapper gone, children alive) are reaped before relaunching
         state = State.STARTING
         mode = Mode.LAUNCHED
+        inspectOnlyReason = null
         appInspectorEdit = false
         exitCode = null
         var ok = false
@@ -275,7 +293,7 @@ class AppSession(val config: Config) {
     fun stop(): ObjectNode {
         if (mode != Mode.LAUNCHED) {
             throw ToolException("NOT_SUPERVISED", "the app is ${mode.name.lowercase()}, not launched by fxloop; stop it where it was started",
-                "use fx_get_app_status")
+                "use fx_detach to disconnect without stopping it, or fx_start_app{takeOver:true} to launch an FXLoop-managed copy")
         }
         fcp?.close()
         fcp = null
@@ -287,12 +305,50 @@ class AppSession(val config: Config) {
         }
     }
 
+    /**
+     * Disconnects from an attached or embedded app without stopping its JVM, and remembers its pid so a subsequent
+     * [start] launches a fresh FXLoop-managed copy instead of reconnecting to the detached process.
+     */
+    @Synchronized
+    fun detach(): ObjectNode {
+        refreshExit()
+        if (mode == Mode.LAUNCHED && (state == State.RUNNING || state == State.STARTING)) {
+            throw ToolException("SUPERVISED", "the app (pid $pid) was launched by fxloop; detach only applies to attached or embedded apps",
+                "use fx_stop_app to stop it or fx_restart_app to relaunch")
+        }
+        if (!connected && state != State.RUNNING && state != State.STARTING) {
+            return Json.obj {
+                put("detached", false)
+                put("state", state.name.lowercase())
+            }
+        }
+        val oldPid = pid
+        val oldMode = mode
+        if (oldPid > 0) detachedPids += oldPid
+        fcp?.close()
+        fcp = null
+        descriptor = null
+        inspectOnlyReason = null
+        appInspectorEdit = false
+        pid = 0L
+        startedAt = 0L
+        exitCode = null
+        state = State.STOPPED
+        mode = Mode.LAUNCHED
+        detachedListeners.forEach { l -> runCatching { l() } }
+        return Json.obj {
+            put("detached", true)
+            if (oldPid > 0) put("previousPid", oldPid)
+            put("previousMode", oldMode.name.lowercase())
+        }
+    }
+
     /** @param reuseDescriptor see [start]: the caller guarantees `outputDir` is current and no build file changed */
     @Synchronized
     fun restart(reuseDescriptor: Boolean = false): ObjectNode {
         if (mode != Mode.LAUNCHED) {
             throw ToolException("NOT_SUPERVISED", "restart is unavailable in ${mode.name.lowercase()} mode: fxloop did not launch this JVM",
-                "relaunch the app yourself, or use the dev-loop mode (fx_start_app)")
+                "restart the app where you started it, or call fx_start_app{takeOver:true} (or fx_detach + fx_start_app) to switch to an FXLoop-managed launch")
         }
         val t0 = System.currentTimeMillis()
         fcp?.close()
@@ -375,17 +431,24 @@ class AppSession(val config: Config) {
         } catch (e: RuntimeException) {
             return null
         }
-        if (hs.token == null || ProcessHandle.of(hs.pid).map { it.isAlive }.orElse(false) != true) return null
+        if (hs.token == null || hs.pid in detachedPids || ProcessHandle.of(hs.pid).map { it.isAlive }.orElse(false) != true) return null
         return file to hs
     }
 
     /**
      * Connects to an embedded (`FxLoopDev.install()`) or attached agent via its handshake file.
-     * @param descriptor replaces the session's descriptor (the `attach` command builds one per app start, and reuses
-     * one session across restarts); null keeps the current one or, for an embedded app, reads `launch.json`
+     * @param descriptor replaces the session's descriptor (the `attach` command and `fx_attach` build one from the
+     * target JVM's classpath); null clears it for [Mode.ATTACHED] or keeps/reads `launch.json` for [Mode.EMBEDDED]
+     * @param inspectOnlyReason why an attached session has no project mapping (shown by reload/status)
      */
     @Synchronized
-    fun connectExisting(handshakeFile: Path, newMode: Mode, yieldToAgents: Boolean = false, descriptor: LaunchDescriptor? = null): ObjectNode {
+    fun connectExisting(
+        handshakeFile: Path,
+        newMode: Mode,
+        yieldToAgents: Boolean = false,
+        descriptor: LaunchDescriptor? = null,
+        inspectOnlyReason: String? = null,
+    ): ObjectNode {
         if (mode == Mode.LAUNCHED && process != null) {
             // switching modes would drop the supervised app from supervision: stop it first
             fcp?.close()
@@ -398,11 +461,14 @@ class AppSession(val config: Config) {
             val token = hs.token ?: throw ToolException("CONFIG", "handshake has no token (it belongs to a supervised launch)",
                 "use fx_start_app for supervised apps")
             connect(hs.port, token, yieldToAgents)
+            detachedPids.remove(hs.pid)
             mode = newMode
+            this.inspectOnlyReason = if (newMode == Mode.ATTACHED) inspectOnlyReason else null
             appInspectorEdit = hs.inspectorEdit == true
-            // embedded apps are built from this project: reload tiers need its source roots and output dir (attach has none)
+            // embedded apps are built from this project: reload tiers need its source roots and output dir (inspect-only attach has none)
             // fxloop:run leaves its launch.json next to the handshake: reuse it instead of building again
             if (descriptor != null) this.descriptor = descriptor
+            else if (newMode == Mode.ATTACHED) this.descriptor = null
             else if (newMode == Mode.EMBEDDED && this.descriptor == null) this.descriptor = try {
                 handshakeFile.resolveSibling(LaunchDescriptor.FILE_NAME).takeIf { Files.isRegularFile(it) }
                     ?.let(LaunchDescriptor::readFrom) ?: build.prepare()
@@ -456,6 +522,7 @@ class AppSession(val config: Config) {
             s.put("buildTool", it.buildTool)
             build.prepareRoute?.let { r -> s.put("prepare", r) }
         }
+        inspectOnlyReason?.let { s.put("inspectOnlyReason", it) }
         s.put("uiErrors", errors.lastSeq())
         return s
     }

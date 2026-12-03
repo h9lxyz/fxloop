@@ -2,7 +2,7 @@
 
 FXLoop is a stdio [MCP](https://modelcontextprotocol.io) server that gives a coding agent eyes, ears and hands on the
 JavaFX app you are building. It builds your project, launches the app with a small in-JVM agent (or connects to an app
-you started yourself), and exposes 40 `fx_*` tools (39 by default, plus `fx_eval_js` when `FXLOOP_WEBVIEW=true`).
+you started yourself), and exposes 41 `fx_*` tools (40 by default, plus `fx_eval_js` when `FXLOOP_WEBVIEW=true`).
 
 It works with any MCP client: Claude Code, Cursor, VS Code (Copilot agent mode), Codex CLI, Gemini CLI and the rest.
 This page covers architecture, setup, workflows, and the full [tool reference](#tool-reference) for every parameter.
@@ -83,7 +83,7 @@ Most agent sessions follow a four-step loop:
 | [`fx_get_app_status`](#fx_get_app_status) | The usual first call. Builds and launches the app if needed, or connects to the one you already run. Reports windows, mode, control and anything that needs your action |
 | [`fx_start_app`](#fx_start_app) · [`fx_restart_app`](#fx_restart_app) · [`fx_stop_app`](#fx_stop_app) | Lifecycle. `restart{replay:true}` clicks its way back to the same screen afterwards |
 | [`fx_connect_existing`](#fx_connect_existing) | Connect to an app started by `mvn fxloop:run`, `gradle fxloopRun` or an IDE launch with `FxLoopDev.install()` |
-| [`fx_attach`](#fx_attach) | Attach to any local JavaFX JVM by pid (inspection and input only) |
+| [`fx_attach`](#fx_attach) · [`fx_detach`](#fx_detach) | Attach to any local JavaFX JVM by pid (infers the project for CSS live reload & method-body HotSwap, or inspect-only from jars); detach without stopping to switch to an FXLoop-managed launch |
 | [`fx_set_control_mode`](#fx_set_control_mode) | `agent` (real mouse and keyboard) or `shared` (synthetic events, your mouse stays yours) |
 
 ### See
@@ -244,12 +244,14 @@ declaration (selector and `file:line` go along).
 | Developer-run | You, with `mvn fxloop:run` or `gradle fxloopRun`. The agent connects on its first call | CSS, FXML, HotSwap | Re-run the goal |
 | Developer-run via `attach` | You, any way you like, then [`fxloop-server.jar attach`](attach.md). The agent connects on its first call | CSS, HotSwap; FXML after a restart | You restart; `attach` follows |
 | Embedded | Your IDE run config, with `FxLoopDev.install()` (`fxloop-dev` dependency) | CSS, FXML, HotSwap | From your IDE |
-| Attached | `fx_attach` by pid | No | No |
+| Attached | `fx_attach` by pid | CSS, HotSwap; FXML after a restart (inspect-only from jars) | You restart, or `fx_start_app{takeOver:true}` |
 | Headless | `FXLOOP_HEADLESS=monocle` or `xvfb` on a launched app | CSS, FXML, HotSwap | Yes, with replay |
 
-In the developer-run and embedded modes the build tool or IDE owns the JVM, so the agent cannot restart it. Once that
-app has exited (window closed, build stopped), the session notices and `fx_start_app` launches a supervised copy, so a
-structural change no longer leaves the agent stuck.
+In the developer-run, embedded and attached modes FXLoop did not launch the JVM, so it cannot restart it directly. When a
+change needs a restart (structural edit, pre-attach FXML, build file), you can restart the app where you started it, or
+switch to an FXLoop-managed launch with `fx_start_app{takeOver:true}` (or `fx_detach` then `fx_start_app`, or **Run with
+FXLoop** on the dev bar). Once an external app has exited (window closed, build stopped), the session also notices and
+`fx_start_app` launches a supervised copy.
 
 Headless runs make FXLoop usable in devcontainers, over SSH and in CI. There the screenshot *is* the app's face. See
 [CI templates](ci/README.md) and [Monocle](ci/monocle.md).
@@ -283,7 +285,7 @@ Tools that operate on a JavaFX node accept any one of `handle`, `path`, `query`,
 | `picked` | `boolean` | Target the node the developer picked in pick mode (see `fx_get_picked`) |
 
 <details>
-<summary><strong>Run and connect</strong> (7 tools)</summary>
+<summary><strong>Run and connect</strong> (8 tools)</summary>
 
 #### fx_get_app_status
 
@@ -297,9 +299,11 @@ _No parameters._
 
 _Kind: `write`_
 
-Build (compile + launch descriptor) and launch the app with the fxloop agent; waits for the FCP handshake. When the developer already runs it from this project (fxloop:run, fxloopRun, FxLoopDev.install()), connects to that instead (no restart in that mode). Error if already running.
+Build (compile + launch descriptor) and launch the app with the fxloop agent; waits for the FCP handshake. When the developer already runs it from this project (fxloop:run, fxloopRun, FxLoopDev.install()), connects to that instead (no restart in that mode). Pass takeOver=true to detach from an attached/embedded app (leaving its window running) and launch an FXLoop-managed copy with full FXML live-swap and automatic restart+replay. Error if already running (unless takeOver=true from an attached/embedded app).
 
-_No parameters._
+| Param | Type | Required | Description |
+|---|---|---|---|
+| `takeOver` | `boolean` |  | Detach from an attached/embedded app and launch an FXLoop-managed copy (default false) |
 
 #### fx_restart_app
 
@@ -333,12 +337,20 @@ Connect to an app started outside fxloop: mvn fxloop:run, gradle fxloopRun, or a
 
 _Kind: `write`_
 
-Secondary mode: list local JVMs (list=true) or attach the agent to a running JavaFX app by pid. No reload tiers and no restart in this mode. JDK 21+ targets print a dynamic-agent warning (JEP 451).
+List local JVMs (list=true) or attach the agent to a running JavaFX app by pid. Infers the project and source layout from the app's classpath (same as CLI 'attach'): CSS live reload, method-body HotSwap, watch mode and inspector Apply-to-file work automatically when the app runs from compiled build outputs; falls back to inspect-only when running from jars only. Restart is unavailable because FXLoop did not launch this JVM (use fx_start_app{takeOver:true} or fx_detach + fx_start_app to switch to an FXLoop-managed launch). JDK 21+ targets print a dynamic-agent warning (JEP 451).
 
 | Param | Type | Required | Description |
 |---|---|---|---|
 | `pid` | `integer` |  | Target process id |
 | `list` | `boolean` |  | List attachable JVMs |
+
+#### fx_detach
+
+_Kind: `idempotent_write`_
+
+Disconnect from an attached or embedded app without stopping it. Follow with fx_start_app to launch an FXLoop-managed copy (with full FXML live-swap and automatic restart+replay). Fails if FXLoop launched the app (use fx_stop_app instead).
+
+_No parameters._
 
 #### fx_set_control_mode
 

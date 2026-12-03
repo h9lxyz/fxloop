@@ -61,6 +61,17 @@ object JvmScan {
     /** Every local JVM in which JavaFX is running. */
     fun javafxApps(): List<JvmFacts> = probeAll(list().map { it.pid }).filter { it.javafx }
 
+    /**
+     * [pid] itself when it is a JVM; else the single JVM among its descendants (e.g. a wrapper like `xvfb-run` or a
+     * launcher script). Returns [pid] unchanged when no single descendant JVM exists.
+     */
+    fun jvmOf(pid: Long): Long {
+        val jvms = list().map { it.pid }.toSet()
+        if (pid in jvms) return pid
+        val inside = ProcessHandle.of(pid).map { h -> h.descendants().map { it.pid() }.filter { it in jvms }.toList() }.orElse(emptyList())
+        return inside.singleOrNull() ?: pid
+    }
+
     private fun read(pid: Long): JvmFacts {
         val vm = VirtualMachine.attach(pid.toString())
         try {

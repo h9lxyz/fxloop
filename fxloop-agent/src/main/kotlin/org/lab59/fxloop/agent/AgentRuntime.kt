@@ -155,13 +155,14 @@ class AgentRuntime private constructor(
     }
 
     /**
-     * The server connection ended: the agent's input lock goes with it, and a `bar=` agent falls back to its standalone
-     * bar instead of a stale server state.
+     * The server connection ended: the agent's input lock goes with it. A `bar=` agent (`fxloop:run`, CLI `attach`)
+     * falls back to its standalone bar; an agent attached without `bar=` hides the bar so no stale state lingers.
      */
     internal fun onDisconnected() {
         human.setLock(null)
-        val b = options.bar ?: return
-        Platform.runLater { bar.standalone(b) }
+        val b = options.bar
+        if (b != null) Platform.runLater { bar.standalone(b) }
+        else Platform.runLater { bar.applyState(org.lab59.fxloop.protocol.Json.obj().put("bar", "off")) }
     }
 
     /** Sends an unsolicited event to the connected server; dropped when none is connected. */

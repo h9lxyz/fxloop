@@ -112,6 +112,9 @@ object Fcp {
         const val HUMAN_ACTION = "humanAction"
         const val HUMAN_PICK = "humanPick"
         const val HUMAN_RESTART_REQUEST = "humanRestartRequest"
+
+        /** The developer clicked *Run with FXLoop* on the dev bar of an attached/embedded app: `{via}`. */
+        const val HUMAN_TAKEOVER_REQUEST = "humanTakeoverRequest"
         const val CONTROL_MODE_CHANGED = "controlModeChanged"
 
         /** The developer clicked *Open CSS inspector* on the dev bar: `{path?}` (node to preselect). */

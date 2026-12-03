@@ -248,10 +248,9 @@ class AttachCommand(
      * script (the pid an agent session reports for an app it started headless is the wrapper's).
      */
     private fun jvmOf(pid: Long): Long {
-        val jvms = JvmScan.list().map { it.pid }.toSet()
-        if (pid in jvms) return pid
-        val inside = ProcessHandle.of(pid).map { h -> h.descendants().map { it.pid() }.filter { it in jvms }.toList() }.orElse(emptyList())
-        return inside.singleOrNull()?.also { out.println("Process $pid is not a JVM; using the Java process it started, $it.") } ?: pid
+        val resolved = JvmScan.jvmOf(pid)
+        if (resolved != pid) out.println("Process $pid is not a JVM; using the Java process it started, $resolved.")
+        return resolved
     }
 
     /** [AttachInference.choose], else a numbered list: answered on the console, or exit code 2 without one. */

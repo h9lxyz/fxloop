@@ -138,7 +138,7 @@ class Ctx(val config: Config) {
     fun applyScratch(dryRun: Boolean, targets: Map<Int, String> = emptyMap()): ObjectNode {
         if (session.descriptor == null || session.mode == AppSession.Mode.ATTACHED) {
             throw org.lab59.fxloop.server.mcp.ToolException("RELOAD_UNAVAILABLE",
-                "Apply to file needs a session with the project's source layout (not attach mode); use Copy as CSS", null)
+                "Apply to file needs compiled project classes (inspect-only attach); use Copy as CSS", null)
         }
         val params = withCssRoots(Json.obj())
         if (targets.isNotEmpty()) params.putObject("targets").also { t -> targets.forEach { (n, f) -> t.put(n.toString(), f) } }
@@ -200,7 +200,7 @@ class Ctx(val config: Config) {
         val d = session.descriptor
         if (d == null || session.mode == AppSession.Mode.ATTACHED) {
             throw org.lab59.fxloop.server.mcp.ToolException("RELOAD_UNAVAILABLE",
-                "Apply to file needs a session with the project's source layout (not attach mode)", null)
+                "Apply to file needs compiled project classes (inspect-only attach)", null)
         }
         val items = scratchProps.list()
         if (items.isEmpty()) throw org.lab59.fxloop.server.mcp.ToolException("BAD_REQUEST", "no scratch properties to apply", null)
@@ -279,6 +279,7 @@ class Ctx(val config: Config) {
 
         session.onLaunched {
             forgetScratchProps()
+            live.setActionNeeded(emptyList())
             reloader.checkpoint()
             org.lab59.fxloop.server.loop.InProcessCompiler.warmUpAsync()
             applyWatchMode(watch.mode.takeIf { it != "off" } ?: config.watchMode)
@@ -286,13 +287,19 @@ class Ctx(val config: Config) {
         }
         session.onConnected {
             forgetScratchProps()
+            live.setActionNeeded(emptyList())
             reloader.checkpoint(session.startedAt.takeIf { session.mode == AppSession.Mode.EMBEDDED })
-            if (session.mode == AppSession.Mode.EMBEDDED) live.developerOwnsApp()
-            // an app the developer started (fxloop:run, FxLoopDev.install()) gets the same save-to-apply as a launched one;
-            // attach mode has no source mapping, so nothing to watch
+            if (session.mode != AppSession.Mode.LAUNCHED) live.developerOwnsApp()
+            // an app the developer started (fxloop:run, FxLoopDev.install(), or attach with inferred project) gets the same
+            // save-to-apply as a launched one; inspect-only attach has no source mapping, so nothing to watch
             applyWatchMode(if (session.mode == AppSession.Mode.EMBEDDED) watch.mode.takeIf { it != "off" } ?: config.watchMode else "off")
             live.push()
             advertiseInspector()
+        }
+        session.onDetached {
+            forgetScratchProps()
+            applyWatchMode("off")
+            live.setActionNeeded(emptyList())
         }
         session.onAgentEvent(::onAgentEvent)
     }
@@ -334,14 +341,21 @@ class Ctx(val config: Config) {
                 live.setControl(mode, "bar")
             }
             Fcp.Event.HUMAN_RESTART_REQUEST -> humanRestart()
+            Fcp.Event.HUMAN_TAKEOVER_REQUEST -> humanTakeOver()
         }
     }
 
     private fun humanRestart() {
         if (session.mode != AppSession.Mode.LAUNCHED) {
-            live.setActionNeeded(live.actionItems().filter { it.kind != "restart" } + ActionNeeded("rebuildIde",
-                "restart requested from the dev bar, but fxloop did not launch this JVM",
-                "Rebuild and restart the app from your IDE", "copy"))
+            val canTakeOver = !config.sidecar
+            val next = if (canTakeOver) {
+                "FXLoop did not launch this JVM. Restart the app where you started it, or switch to an FXLoop-managed launch (fx_start_app{takeOver:true})."
+            } else {
+                "FXLoop did not launch this JVM. Restart the app where you started it."
+            }
+            live.setActionNeeded(live.actionItems().filter { it.kind != "restart" && it.kind != "restartExternal" } + ActionNeeded("restartExternal",
+                "Restart the app where you started it · FXLoop did not launch this JVM",
+                next, if (canTakeOver) "takeOver" else "copy"))
             return
         }
         if (!restarting.compareAndSet(false, true)) return
@@ -359,9 +373,28 @@ class Ctx(val config: Config) {
         }
     }
 
+    /** Detaches from an external app and launches an FXLoop-supervised copy (dev bar *Run with FXLoop*). */
+    private fun humanTakeOver() {
+        if (config.sidecar || session.mode == AppSession.Mode.LAUNCHED) return
+        if (!restarting.compareAndSet(false, true)) return
+        thread(isDaemon = true, name = "fxloop-human-takeover") {
+            try {
+                val entries = journal.entries()
+                session.detach()
+                session.start(ignoreOutside = true)
+                if (entries.isNotEmpty()) replay(entries)
+                clearRestartNeeded()
+            } catch (e: RuntimeException) {
+                log.warn("switch to FXLoop-managed launch failed: {}", e.message)
+            } finally {
+                restarting.set(false)
+            }
+        }
+    }
+
     /** Drops the "restart needed" entries of the action-needed list (after any restart) and pushes. */
     fun clearRestartNeeded() {
-        live.setActionNeeded(live.actionItems().filter { it.kind != "restart" })
+        live.setActionNeeded(live.actionItems().filter { it.kind !in setOf("restart", "restartExternal", "attachedEdits") })
     }
 
     private fun watchModeName() = watch.mode
@@ -536,6 +569,8 @@ class Ctx(val config: Config) {
                 "fx_start_app" -> "starting the app"
                 "fx_restart_app" -> "restarting the app"
                 "fx_stop_app" -> "stopping the app"
+                "fx_attach" -> "attaching to the app"
+                "fx_detach" -> "detaching from the app"
                 "fx_get_logs", "fx_get_ui_errors" -> "reading logs"
                 "fx_lint_fxml", "fx_lint_visual" -> "checking the UI for problems"
                 "fx_lint_css" -> "checking the stylesheets for dead rules"

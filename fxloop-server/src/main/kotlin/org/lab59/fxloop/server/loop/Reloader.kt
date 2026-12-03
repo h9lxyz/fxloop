@@ -106,9 +106,11 @@ class Reloader(private val session: AppSession, private val visuals: Visuals, pr
     fun reload(opt: Options, restartWithReplay: (replay: Boolean, rebuild: Boolean) -> ObjectNode): ObjectNode {
         val d = session.descriptor
         if (d == null || session.mode == AppSession.Mode.ATTACHED) {
+            val why = session.inspectOnlyReason?.let { ": $it" }.orEmpty()
             throw ToolException("RELOAD_UNAVAILABLE",
-                if (session.mode == AppSession.Mode.ATTACHED) "reload tiers are unavailable in attach mode (no launch.json / source mapping)"
-                else "no launch descriptor yet", "start the app with fx_start_app (dev-loop mode)")
+                if (session.mode == AppSession.Mode.ATTACHED) "reload tiers are unavailable in inspect-only attach mode$why"
+                else "no launch descriptor yet",
+                "call fx_start_app{takeOver:true} (or fx_detach + fx_start_app) to switch to an FXLoop-managed launch, or run the app from compiled build outputs")
         }
         val out = Json.obj()
         val tiers = out.putArray("tiersApplied")

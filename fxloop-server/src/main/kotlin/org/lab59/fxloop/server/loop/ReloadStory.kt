@@ -12,7 +12,7 @@ import org.lab59.fxloop.server.app.AppSession
 object ReloadStory {
     data class Story(val lastReload: String, val ok: Boolean, val actionNeeded: List<ActionNeeded>)
 
-    fun of(result: ObjectNode, mode: AppSession.Mode, externalCompile: Boolean): Story {
+    fun of(result: ObjectNode, mode: AppSession.Mode, externalCompile: Boolean, canTakeOver: Boolean = true): Story {
         val tiers = result.path("tiersApplied").toList()
         fun tier(name: String) = tiers.firstOrNull { it.path("tier").asText() == name }
         val actions = ArrayList<ActionNeeded>()
@@ -80,8 +80,18 @@ object ReloadStory {
             parts.add("Rebuild failed")
             actions.add(ActionNeeded("rebuildFailed", "Rebuild failed · $msg", failure.path("logPath").asText(msg), "copy"))
         } else if (needsRestart && !restarted) {
-            if (mode == AppSession.Mode.LAUNCHED) actions.add(ActionNeeded("restart", "Restart needed · $reason", "Restart", "restart"))
-            else actions.add(ActionNeeded("rebuildIde", "Rebuild and restart from your IDE · $reason", "Rebuild and restart from your IDE", "copy"))
+            if (mode == AppSession.Mode.LAUNCHED) {
+                actions.add(ActionNeeded("restart", "Restart needed · $reason", "Restart", "restart"))
+            } else {
+                val hotswapRejected = result.path("restartReasons").any { it.asText().startsWith("hotswap rejected") }
+                val hint = buildString {
+                    append("FXLoop did not launch this JVM, so it cannot restart it automatically.")
+                    if (hotswapRejected) append(" Standard HotSwap only reloads method bodies, not structural changes.")
+                    if (canTakeOver) append(" Restart the app where you started it, or switch to an FXLoop-managed launch (fx_start_app{takeOver:true}).")
+                    else append(" Restart the app where you started it.")
+                }
+                actions.add(ActionNeeded("restartExternal", "Restart the app to apply · $reason", hint, if (canTakeOver) "takeOver" else "copy"))
+            }
         }
         if (waiting) {
             val how = if (externalCompile) "run your IDE build or gradle -t classes" else "run a build"
@@ -112,6 +122,8 @@ object ReloadStory {
             "remov" in why && "method" in why -> "methods removed in $cls"
             "remov" in why && "field" in why -> "fields removed in $cls"
             "hierarchy" in why || "superclass" in why -> "class hierarchy changed in $cls"
+            "modifier" in why -> "modifiers changed in $cls"
+            "structural" in why -> "structural change in $cls"
             else -> line
         }
     }

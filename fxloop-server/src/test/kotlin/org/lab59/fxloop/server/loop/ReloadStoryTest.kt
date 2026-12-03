@@ -66,6 +66,7 @@ class ReloadStoryTest {
         assertThat(a.kind).isEqualTo("restart")
         assertThat(a.reason).isEqualTo("Restart needed · fields added in EditForm")
         assertThat(a.button).isEqualTo("restart")
+        assertThat(a.severity).isEqualTo("warn")
         assertThat(s.ok).isTrue()
     }
 
@@ -77,9 +78,21 @@ class ReloadStoryTest {
                 withArray("restartReasons").add("pom.xml changed").add("x")
             }, m, false)
             val a = s.actionNeeded.single()
-            assertThat(a.kind).isEqualTo("rebuildIde")
-            assertThat(a.reason).isEqualTo("Rebuild and restart from your IDE · pom.xml changed (+1 more)")
-            assertThat(a.button).isEqualTo("copy")
+            assertThat(a.kind).isEqualTo("restartExternal")
+            assertThat(a.reason).isEqualTo("Restart the app to apply · pom.xml changed (+1 more)")
+            assertThat(a.next).contains("FXLoop did not launch this JVM").contains("fx_start_app{takeOver:true}")
+            assertThat(a.button).isEqualTo("takeOver")
+            assertThat(a.severity).isEqualTo("warn")
+
+            val sidecar = ReloadStory.of(result {
+                put("needsRestart", true)
+                withArray("restartReasons").add("hotswap rejected for app.Main: JVM rejected redefinition — structural change; a restart is required")
+            }, m, false, canTakeOver = false).actionNeeded.single()
+            assertThat(sidecar.reason).isEqualTo("Restart the app to apply · structural change in Main")
+            assertThat(sidecar.next).contains("FXLoop did not launch this JVM").contains("Standard HotSwap")
+                .doesNotContain("takeOver")
+            assertThat(sidecar.button).isEqualTo("copy")
+            assertThat(sidecar.severity).isEqualTo("warn")
         }
     }
 
@@ -93,12 +106,14 @@ class ReloadStoryTest {
         assertThat(s.ok).isFalse()
         assertThat(s.lastReload).isEqualTo("Compile error · Foo.java:42 (+1 more)")
         assertThat(s.actionNeeded.single().kind).isEqualTo("compileError")
+        assertThat(s.actionNeeded.single().severity).isEqualTo("error")
     }
 
     @Test
     fun waitingForBuild() {
         val s = ReloadStory.of(result { put("waitingForBuild", true) }, Mode.LAUNCHED, true)
         assertThat(s.actionNeeded.single().kind).isEqualTo("waitingBuild")
+        assertThat(s.actionNeeded.single().severity).isEqualTo("warn")
         assertThat(s.actionNeeded.single().reason).isEqualTo("Waiting for a build · run your IDE build or gradle -t classes")
     }
 
@@ -112,6 +127,7 @@ class ReloadStoryTest {
         assertThat(s.ok).isFalse()
         val a = s.actionNeeded.single()
         assertThat(a.kind).isEqualTo("rebuildFailed")
+        assertThat(a.severity).isEqualTo("error")
         assertThat(a.reason).isEqualTo("Rebuild failed · cannot resolve x")
         assertThat(a.next).isEqualTo("/tmp/b.log")
         assertThat(a.button).isEqualTo("copy")
@@ -123,6 +139,7 @@ class ReloadStoryTest {
             tier("remount", 4) { withArray("failed").add(Json.obj { put("key", "edit-form"); put("error", "NPE\nat x") }) }
         }, Mode.LAUNCHED, false)
         assertThat(s.ok).isFalse()
+        assertThat(s.actionNeeded.single().severity).isEqualTo("error")
         assertThat(s.actionNeeded.single().reason).isEqualTo("Remount failed · edit-form: NPE")
     }
 

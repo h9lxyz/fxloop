@@ -32,7 +32,7 @@ Methods (server → agent):
 | `testHumanInput` | test only (`-Dfxloop.test=true`): `{kind: click|text|keys, target…, text?, keys?}` | `{injected:true}` — synthetic events fired *outside* the agent-action bracket |
 
 Events (agent → server): `humanAction {tool, args, target, redacted?, ts}`, `humanPick {target, ts}`,
-`humanRestartRequest {via: bar|hotkey}`, `controlModeChanged {mode, via: bar}`.
+`humanRestartRequest {via: bar|hotkey}`, `humanTakeoverRequest {via: bar}`, `controlModeChanged {mode, via: bar}`.
 
 `setBarState` payload (always the full state, idempotent):
 
@@ -40,12 +40,14 @@ Events (agent → server): `humanAction {tool, args, target, redacted?, ts}`, `h
 {"bar":"on|pill|off", "mode":"dev loop|embedded|attached|headless (monocle)|headless (xvfb)",
  "control":"agent|shared", "driving":false, "watch":"css-only|all|off",
  "lastReload":{"text":"CSS applied · 12 ms","ok":true,"seq":3},
- "actionNeeded":[{"kind":"restart","reason":"fields added in EditForm","next":"Restart","button":"restart"}],
+ "actionNeeded":[{"kind":"restart","reason":"fields added in EditForm","next":"Restart","button":"restart","severity":"warn"}],
  "config":{"recordHuman":true,"pickKey":"Ctrl+Shift+F12","restartKey":"Ctrl+Shift+F5"}}
 ```
 
-`actionNeeded[].kind`: `restart` (button `restart`), `rebuildIde` (button `copy`), `attachedEdits`, `compileError`,
-`waitingBuild`, `rebuildFailed` (button `copy`, copies `next`), `remountFailed`.
+`actionNeeded[].kind`: `restart` (button `restart`), `restartExternal` (button `takeOver` in MCP sessions, `copy` in
+sidecar mode), `attachedEdits` (button `takeOver` or `copy`), `compileError`, `waitingBuild`, `rebuildFailed` (button
+`copy`, copies `next`), `remountFailed`. `severity` is `"error"` (red bar: `compileError`, `rebuildFailed`,
+`remountFailed`) or `"warn"` (amber notice bar: everything else).
 
 ## Invisibility of overlays
 

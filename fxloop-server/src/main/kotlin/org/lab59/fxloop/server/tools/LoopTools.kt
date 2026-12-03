@@ -1,14 +1,23 @@
 package org.lab59.fxloop.server.tools
 
 import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.node.ArrayNode
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.sun.tools.attach.VirtualMachine
+import org.lab59.fxloop.launch.LaunchDescriptor
 import org.lab59.fxloop.protocol.Fcp
+import org.lab59.fxloop.protocol.Handshake
 import org.lab59.fxloop.protocol.Json
 import org.lab59.fxloop.server.Config
-import org.lab59.fxloop.server.app.AppSession
-import org.lab59.fxloop.server.lint.FxmlLint
 import org.lab59.fxloop.server.app.ActionNeeded
+import org.lab59.fxloop.server.app.AppSession
+import org.lab59.fxloop.server.attach.AgentJarCache
+import org.lab59.fxloop.server.attach.AttachCommand
+import org.lab59.fxloop.server.attach.AttachInference
+import org.lab59.fxloop.server.attach.AttachProject
+import org.lab59.fxloop.server.attach.JvmFacts
+import org.lab59.fxloop.server.attach.JvmScan
+import org.lab59.fxloop.server.lint.FxmlLint
 import org.lab59.fxloop.server.loop.ReloadStory
 import org.lab59.fxloop.server.loop.Reloader
 import org.lab59.fxloop.server.loop.SceneDiff
@@ -49,8 +58,7 @@ object LoopTools {
                 .effects()) { a ->
             s.ensureStarted()
             if (s.mode == AppSession.Mode.ATTACHED) {
-                guardLive { ctx.live.setActionNeeded(listOf(ActionNeeded("attachedEdits",
-                    "Edits don't apply live when attached · relaunch with FXLoop or your IDE", "Relaunch with FXLoop or your IDE"))) }
+                publishInspectOnlyAction(ctx)
             }
             if (a.path("clearScratch").asBoolean(false)) runCatching { ctx.clearScratchProps() }
             val effectsOn = a.path("effects").asBoolean(true)
@@ -71,7 +79,7 @@ object LoopTools {
                 Thread.sleep(100)
                 r.set<JsonNode>("effects", SceneDiff.diff(before, ctx.snapshot()))
             }
-            ok(summary(r), r)
+            ok(summary(r, s.mode), r)
         }
 
         reg.tool("fx_reload_fxml", "Reload FXML", Kind.IDEMPOTENT_WRITE,
@@ -81,13 +89,12 @@ object LoopTools {
             Schema.obj().str("path", "FXML file path, e.g. src/main/resources/app/main.fxml")
                 .bool("carryState", "Carry view state across the swap (default true)").required("path")) { a ->
             if (s.mode == AppSession.Mode.ATTACHED) {
-                guardLive { ctx.live.setActionNeeded(listOf(ActionNeeded("attachedEdits",
-                    "Edits don't apply live when attached · relaunch with FXLoop or your IDE", "Relaunch with FXLoop or your IDE"))) }
+                publishInspectOnlyAction(ctx)
             }
             val r = ctx.reloader.reload(Reloader.Options(files = listOf(a["path"].asText()), allowRestart = false, visualDiff = false,
                 javaTier = false, carryState = a.path("carryState").asBoolean(true))) { _, _ -> Json.obj() }
             publish(ctx, r)
-            ok(summary(r), r)
+            ok(summary(r, s.mode), r)
         }
 
         reg.tool("fx_set_watch_mode", "Set watch mode", Kind.IDEMPOTENT_WRITE,
@@ -136,12 +143,38 @@ object LoopTools {
         }
 
         reg.tool("fx_attach", "Attach to JVM", Kind.WRITE,
-            "Secondary mode: list local JVMs (list=true) or attach the agent to a running JavaFX app by pid. No reload " +
-                "tiers and no restart in this mode. JDK 21+ targets print a dynamic-agent warning (JEP 451).",
+            "List local JVMs (list=true) or attach the agent to a running JavaFX app by pid. Infers the project and " +
+                "source layout from the app's classpath (same as CLI 'attach'): CSS live reload, method-body HotSwap, " +
+                "watch mode and inspector Apply-to-file work automatically when the app runs from compiled build outputs; " +
+                "falls back to inspect-only when running from jars only. Restart is unavailable because FXLoop did not " +
+                "launch this JVM (use fx_start_app{takeOver:true} or fx_detach + fx_start_app to switch to an " +
+                "FXLoop-managed launch). JDK 21+ targets print a dynamic-agent warning (JEP 451).",
             Schema.obj().integer("pid", "Target process id").bool("list", "List attachable JVMs")) { a ->
             if (!Config.attachAllowed) throw ToolException("DISABLED", "attach is disabled on this server (-Dfxloop.attach=false)", "use fx_start_app")
             if (a.path("list").asBoolean(false) || !a.hasNonNull("pid")) list() else attach(ctx, a["pid"].asLong())
         }
+
+        reg.tool("fx_detach", "Detach from app", Kind.IDEMPOTENT_WRITE,
+            "Disconnect from an attached or embedded app without stopping it. Follow with fx_start_app to launch an " +
+                "FXLoop-managed copy (with full FXML live-swap and automatic restart+replay). Fails if FXLoop launched " +
+                "the app (use fx_stop_app instead).",
+            Schema.obj()) {
+            val r = s.detach()
+            ok(if (r.path("detached").asBoolean()) "detached from pid=${r.path("previousPid").asText("-")} (app left running); call fx_start_app to launch an FXLoop-managed copy"
+            else "not connected to an external app (state=${r.path("state").asText()})", r)
+        }
+    }
+
+    private fun publishInspectOnlyAction(ctx: Ctx) = guardLive {
+        val why = ctx.session.inspectOnlyReason?.let { " · $it" }.orEmpty()
+        val canTakeOver = !ctx.config.sidecar
+        val next = if (canTakeOver) {
+            "FXLoop could not map this JVM to compiled project classes. Switch to an FXLoop-managed launch (fx_start_app{takeOver:true} or fx_detach + fx_start_app), or run from compiled build outputs."
+        } else {
+            "FXLoop could not map this JVM to compiled project classes. Run from compiled build outputs to enable live reload."
+        }
+        ctx.live.setActionNeeded(listOf(ActionNeeded("attachedEdits",
+            "Live reload unavailable (inspect-only)$why", next, if (canTakeOver) "takeOver" else "copy")))
     }
 
     private inline fun guardLive(block: () -> Unit) {
@@ -156,58 +189,163 @@ object LoopTools {
 
     /** Hands the reload outcome to the dev bar (PRD 07 §7.1); never fails the reload. */
     private fun publish(ctx: Ctx, r: ObjectNode) = guardLive {
-        val story = ReloadStory.of(r, ctx.session.mode, ctx.config.externalCompile)
+        val story = ReloadStory.of(r, ctx.session.mode, ctx.config.externalCompile, canTakeOver = !ctx.config.sidecar)
         ctx.live.reloaded(story.lastReload, story.ok, story.actionNeeded)
     }
 
     private fun list(): org.lab59.fxloop.server.mcp.ToolResult {
-        val me = ProcessHandle.current().pid().toString()
-        val items = VirtualMachine.list().filter { it.id() != me }.map { vm ->
-            val cmd = runCatching { ProcessHandle.of(vm.id().toLong()).flatMap { it.info().commandLine() }.orElse("") }.getOrDefault("")
+        val listed = JvmScan.list()
+        val probed = JvmScan.probeAll(listed.map { it.pid }).associateBy { it.pid }
+        val items = listed.map { vm ->
+            val facts = probed[vm.pid]
+            val cmd = runCatching { ProcessHandle.of(vm.pid).flatMap { it.info().commandLine() }.orElse("") }.getOrDefault("")
+            val fx = facts?.javafx ?: Regex("javafx|openjfx", RegexOption.IGNORE_CASE).containsMatchIn(cmd + vm.displayName)
+            val project = facts?.let { runCatching { AttachInference.infer(it).project }.getOrNull() }
             Json.obj {
-                put("pid", vm.id().toLong())
-                put("displayName", vm.displayName())
-                put("javafxLikely", Regex("javafx|openjfx", RegexOption.IGNORE_CASE).containsMatchIn(cmd + vm.displayName()))
+                put("pid", vm.pid)
+                put("displayName", vm.displayName)
+                put("javafxLikely", fx)
+                project?.let { put("projectDir", it.projectDir.toString()) }
             }
         }
-        return ok(items.joinToString("\n") { "${it["pid"]} ${it["displayName"].asText()}${if (it["javafxLikely"].asBoolean()) " (JavaFX)" else ""}" }
-            .ifEmpty { "no attachable JVMs" }, Json.obj { set<JsonNode>("jvms", Json.array().addAll(items)) })
+        return ok(items.joinToString("\n") {
+            val proj = it.path("projectDir").asText(null)?.let { p -> " [$p]" }.orEmpty()
+            "${it["pid"]} ${it["displayName"].asText()}${if (it["javafxLikely"].asBoolean()) " (JavaFX)" else ""}$proj"
+        }.ifEmpty { "no attachable JVMs" }, Json.obj { set<JsonNode>("jvms", Json.array().addAll(items)) })
     }
 
     private fun attach(ctx: Ctx, pid: Long): org.lab59.fxloop.server.mcp.ToolResult {
-        audit.info("AUDIT attach requested pid={} by MCP client", pid)
-        val handshake = ctx.session.fxloopDir.resolve("attach-$pid.json")
-        Files.createDirectories(handshake.parent)
-        Files.deleteIfExists(handshake)
+        val targetPid = JvmScan.jvmOf(pid)
+        audit.info("AUDIT attach requested pid={} by MCP client", targetPid)
+        val facts = JvmScan.probe(targetPid)
+        val inferred = facts?.let { f ->
+            runCatching { AttachInference.infer(f, ctx.config.projectDir) }.getOrNull()
+                ?: AttachInference.infer(f)
+        } ?: AttachInference.Result(null, "could not inspect the target JVM's classpath")
+        val project = inferred.project
+        val warnings = Json.array()
+
+        // Reuse an existing live handshake when the agent is already running in this JVM (e.g. CLI attach, fxloop:run)
+        val existing = findLiveHandshake(ctx, targetPid, project)
+        val handshake: Path
+        var reusedNonAttach = false
+        var wroteDefaultHandshake = false
+        if (existing != null) {
+            val (file, hs) = existing
+            if (hs.token == null) {
+                throw ToolException("ATTACH_FAILED", "pid $targetPid is already supervised by another FXLoop session",
+                    "stop the other FXLoop session, or use it directly")
+            }
+            handshake = file
+            reusedNonAttach = hs.mode != "attach"
+        } else {
+            val defaultHs = ctx.session.fxloopDir.resolve("handshake.json")
+            val defaultTaken = runCatching { Handshake.readFrom(defaultHs) }.getOrNull()
+                ?.let { it.pid != targetPid && alive(it.pid) } == true
+            handshake = if (project != null && !defaultTaken) {
+                wroteDefaultHandshake = true
+                defaultHs
+            } else {
+                ctx.session.fxloopDir.resolve("attach-$targetPid.json")
+            }
+            if (',' in handshake.toString()) {
+                throw ToolException("ATTACH_FAILED",
+                    "cannot attach when the handshake path contains a comma ($handshake): the agent splits its arguments on commas",
+                    "move or link the project to a path without a comma, or use fx_start_app")
+            }
+            Files.createDirectories(handshake.parent)
+            Files.deleteIfExists(handshake)
+            loadAgentForAttach(ctx, targetPid, facts, handshake, warnings)
+            val deadline = System.currentTimeMillis() + 15_000
+            while (!Files.exists(handshake) && System.currentTimeMillis() < deadline) {
+                if (!alive(targetPid)) throw ToolException("ATTACH_FAILED", "process $targetPid exited while attaching",
+                    "start the app and try again")
+                Thread.sleep(100)
+            }
+            if (!Files.exists(handshake)) throw ToolException("ATTACH_FAILED", "agent loaded but no handshake within 15 s",
+                "is JavaFX running in that JVM?")
+            val hs = runCatching { Handshake.readFrom(handshake) }.getOrNull()
+            if (hs != null && hs.token == null) {
+                runCatching { Files.deleteIfExists(handshake) }
+                throw ToolException("ATTACH_FAILED", "pid $targetPid is already supervised by another FXLoop session",
+                    "stop the other FXLoop session, or use it directly")
+            }
+        }
+
+        val existingDescriptor = if (reusedNonAttach) {
+            handshake.resolveSibling(LaunchDescriptor.FILE_NAME)
+                .takeIf { Files.isRegularFile(it) }
+                ?.let { runCatching { LaunchDescriptor.readFrom(it) }.getOrNull() }
+        } else null
+        val descriptor = existingDescriptor ?: if (facts != null && project != null) AttachInference.descriptor(facts, project) else null
+        if (wroteDefaultHandshake && descriptor != null) {
+            val launchFile = handshake.resolveSibling(LaunchDescriptor.FILE_NAME)
+            if (!Files.exists(launchFile)) runCatching { descriptor.writeTo(launchFile) }
+        }
+        val newMode = if (descriptor != null) AppSession.Mode.EMBEDDED else AppSession.Mode.ATTACHED
+        val inspectReason = if (descriptor == null) inferred.whyNone else null
+        val st = ctx.session.connectExisting(handshake, newMode, descriptor = descriptor, inspectOnlyReason = inspectReason)
+        st.set<JsonNode>("warnings", warnings)
+        project?.let { st.put("projectDir", it.projectDir.toString()) }
+        audit.info("AUDIT attached pid={} mode={}", targetPid, newMode.name.lowercase())
+        val label = facts?.let { " (${it.displayName})" }.orEmpty()
+        val text = if (newMode == AppSession.Mode.EMBEDDED) {
+            "attached to $targetPid$label (mode embedded: CSS live reload, method-body HotSwap and watch mode active; " +
+                "restart unavailable — use fx_start_app{takeOver:true} or fx_detach + fx_start_app to switch to an FXLoop-managed launch)"
+        } else {
+            "attached to $targetPid$label (mode attached, inspect-only: ${inspectReason ?: "no project inferred"}; " +
+                "no reload tiers, no restart)"
+        }
+        return ok(text + warnings.joinToString("") { "\nwarning: ${it.asText()}" }, st)
+    }
+
+    private fun findLiveHandshake(ctx: Ctx, pid: Long, project: AttachProject?): Pair<Path, Handshake>? {
+        val candidates = buildList {
+            add(ctx.session.fxloopDir.resolve("handshake.json"))
+            project?.let { p ->
+                val buildDir = if (p.buildTool == "gradle") "build" else "target"
+                add(p.projectDir.resolve(buildDir).resolve("fxloop/handshake.json"))
+            }
+            add(ctx.session.fxloopDir.resolve("attach-$pid.json"))
+            runCatching { Path.of(System.getProperty("user.home")).resolve(".fxloop/attached/$pid/target/fxloop/handshake.json") }
+                .getOrNull()?.let(::add)
+        }.map { it.toAbsolutePath().normalize() }.distinct()
+        for (file in candidates) {
+            if (!Files.isRegularFile(file)) continue
+            val hs = runCatching { Handshake.readFrom(file) }.getOrNull() ?: continue
+            if (hs.pid == pid && alive(hs.pid)) return file to hs
+        }
+        return null
+    }
+
+    private fun loadAgentForAttach(ctx: Ctx, pid: Long, facts: JvmFacts?, handshake: Path, warnings: ArrayNode) {
+        val jar = runCatching { AgentJarCache.path(ctx.config.agentJar) }.getOrElse { ctx.session.agentJar() }
         val vm = try {
             VirtualMachine.attach(pid.toString())
         } catch (e: Exception) {
             throw ToolException("ATTACH_FAILED", "cannot attach to $pid: ${e.message}",
                 "attach may be disabled (-XX:+DisableAttachMechanism) or the JVM belongs to another user; use the dev-loop mode")
         }
-        val warnings = Json.array()
         try {
-            val spec = vm.systemProperties.getProperty("java.specification.version", "17")
-            if ((spec.substringBefore('.').toIntOrNull() ?: 17) >= 21) {
-                warnings.add("target JDK $spec prints a dynamic-agent warning (JEP 451); launch it with -XX:+EnableDynamicAgentLoading for clean runs")
+            val release = facts?.javaRelease ?: (vm.systemProperties.getProperty("java.specification.version", "17")
+                .removePrefix("1.").substringBefore('.').toIntOrNull() ?: 17)
+            val jvmArgs = facts?.jvmArgs ?: runCatching { vm.agentProperties.getProperty("sun.jvm.args").orEmpty() }.getOrDefault("")
+            if (release >= 21 && AttachCommand.DYNAMIC_AGENT_FLAG !in jvmArgs) {
+                warnings.add("target JDK $release prints a dynamic-agent warning (JEP 451); launch it with ${AttachCommand.DYNAMIC_AGENT_FLAG} for clean runs")
             }
-            vm.loadAgent(ctx.session.agentJar().toString(), "handshake=$handshake")
+            vm.loadAgent(jar.toString(), "handshake=$handshake,logs=${ctx.config.captureAppLogs}")
         } catch (e: Exception) {
-            throw ToolException("ATTACH_FAILED", "agent load failed: ${e.message}",
+            val msg = facts?.let { AttachCommand.loadFailure(it, e.message.orEmpty()) } ?: "agent load failed: ${e.message}"
+            throw ToolException("ATTACH_FAILED", msg,
                 "jlinked runtimes may lack java.instrument; relaunch via fx_start_app (dev-loop mode)")
         } finally {
             runCatching { vm.detach() }
         }
-        val deadline = System.currentTimeMillis() + 15_000
-        while (!Files.exists(handshake) && System.currentTimeMillis() < deadline) Thread.sleep(100)
-        if (!Files.exists(handshake)) throw ToolException("ATTACH_FAILED", "agent loaded but no handshake within 15 s", "is JavaFX running in that JVM?")
-        val st = ctx.session.connectExisting(handshake, AppSession.Mode.ATTACHED)
-        st.set<JsonNode>("warnings", warnings)
-        audit.info("AUDIT attached pid={}", pid)
-        return ok("attached to $pid (mode attached: no reload tiers, no restart)" + warnings.joinToString("") { "\nwarning: ${it.asText()}" }, st)
     }
 
-    private fun summary(r: ObjectNode): String {
+    private fun alive(pid: Long): Boolean = pid > 0 && ProcessHandle.of(pid).map { it.isAlive }.orElse(false)
+
+    private fun summary(r: ObjectNode, mode: AppSession.Mode = AppSession.Mode.LAUNCHED): String {
         val sb = StringBuilder()
         val tiers = r.path("tiersApplied")
         sb.append(if (tiers.isEmpty) r.path("note").asText("nothing to reload") else
@@ -230,6 +368,7 @@ object LoopTools {
                 r.path("restarted").asBoolean() -> " → restarted"
                 r.has("restartDeferred") -> "\nrestart deferred: the developer is using the app — fx_reload{restartWhenHumanActive:true} or fx_restart_app to override"
                 r.has("restartFailed") -> "\nrestart failed: ${r["restartFailed"].path("message").asText()}"
+                mode != AppSession.Mode.LAUNCHED -> "\nnot restarted: FXLoop did not launch this JVM — restart the app where you started it, or call fx_start_app{takeOver:true} (or fx_detach + fx_start_app) to switch to an FXLoop-managed launch"
                 else -> " (not restarted)"
             })
         }

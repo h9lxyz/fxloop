@@ -54,7 +54,9 @@ import kotlin.math.floor
  * Styles come from `devbar.css`, scoped by id so the app's own stylesheets, which every popup inherits, don't apply.
  */
 class DevBar(private val rt: AgentRuntime, private val ownedStage: Boolean = Overlays.OWNED_STAGE) {
-    private class Action(val kind: String, val reason: String, val next: String, val button: String)
+    private class Action(val kind: String, val reason: String, val next: String, val button: String, val severity: String) {
+        val isError: Boolean get() = if (severity.isNotEmpty()) severity == "error" else kind in ERROR_KINDS
+    }
 
     private val lock = Any()
     private val posted = AtomicReference<ObjectNode?>()
@@ -183,6 +185,7 @@ class DevBar(private val rt: AgentRuntime, private val ownedStage: Boolean = Ove
     internal fun describe(): ObjectNode = synchronized(lock) {
         val o = Json.obj()
         o.put("bar", bar)
+        o.put("tone", toneFor(visibleActions(), locked() || driving(), noAgent()))
         o.put("rendered", views.values.count { it.win.window.isShowing })
         o.put("windows", targets().size)
         o.put("collapsed", collapsed)
@@ -240,9 +243,18 @@ class DevBar(private val rt: AgentRuntime, private val ownedStage: Boolean = Ove
     private fun allActions(): List<Action> {
         val out = ArrayList<Action>()
         for (a in state.path("actionNeeded")) {
-            out.add(Action(a.path("kind").asText(), a.path("reason").asText(), a.path("next").asText(), a.path("button").asText()))
+            out.add(Action(a.path("kind").asText(), a.path("reason").asText(), a.path("next").asText(), a.path("button").asText(),
+                a.path("severity").asText("")))
         }
         return out
+    }
+
+    private fun toneFor(actions: List<Action>, busy: Boolean, noAgent: Boolean): String = when {
+        actions.any { it.isError } -> "action"
+        actions.isNotEmpty() -> "notice"
+        busy -> "driving"
+        noAgent -> "solo"
+        else -> "idle"
     }
 
     private fun actionSig(): String = allActions().joinToString("|") { it.kind + ":" + it.reason }
@@ -603,19 +615,14 @@ class DevBar(private val rt: AgentRuntime, private val ownedStage: Boolean = Ove
             }
             val actions = synchronized(lock) { visibleActions() }
             val busy = locked() || synchronized(lock) { driving() }
-            val tone = when {
-                actions.isNotEmpty() -> "action"
-                busy -> "driving"
-                synchronized(lock) { noAgent() } -> "solo"
-                else -> "idle"
-            }
+            val tone = toneFor(actions, busy, synchronized(lock) { noAgent() })
             val forced = effective == "on" && outsideDock() == null && !inside
             pill = effective == "pill" || forced
             val previous = fits
             fits = LinkedHashMap()
             if (pill) buildPill(actions, busy, forced) else buildBar(actions)
             // most pushes change nothing the bar shows; keeping its nodes keeps an open menu or tooltip open
-            val signature = "$pill $forced $tone " + actions.joinToString { it.kind + ":" + it.next } + " " +
+            val signature = "$pill $forced $tone " + actions.joinToString { it.kind + ":" + it.next + ":" + it.severity } + " " +
                 fits.keys.joinToString("|") { n -> (if (n is Labeled) n.text else "") + n.styleClass + (if (n.isDisable) "!" else "") }
             if (signature == rendered) {
                 fits = previous
@@ -672,16 +679,29 @@ class DevBar(private val rt: AgentRuntime, private val ownedStage: Boolean = Ove
                 add(button("Clear") { clearScratch() }, Fit(7))
             }
             add(Region().apply { HBox.setHgrow(this, Priority.ALWAYS); minWidth = 0.0 }, Fit(ALWAYS))
+            val noAgent = synchronized(lock) { noAgent() }
             for (a in actions) {
-                add(text(a.reason, "strong", hint = ""), Fit(11, keep = 110.0))
+                val hint = if (a.next.isNotBlank() && a.next != a.reason) "${a.reason}\n${a.next}" else a.reason
+                add(text(a.reason, "strong", hint = hint), Fit(11, keep = 110.0))
                 when (a.button) {
                     "restart" -> add(button("Restart", primary = true) {
                         rt.emitEvent(Fcp.Event.HUMAN_RESTART_REQUEST, Json.obj().put("via", "bar"))
                     }, Fit(12))
+                    "takeOver" -> if (!noAgent) {
+                        add(button("Run with FXLoop", primary = true) {
+                            rt.emitEvent(Fcp.Event.HUMAN_TAKEOVER_REQUEST, Json.obj().put("via", "bar"))
+                        }.apply {
+                            tooltip = tip("Detach from this window and start an FXLoop-managed copy so restarts and FXML reload work")
+                        }, Fit(12))
+                    } else {
+                        add(button("Copy reason") { copy(a.reason) }, Fit(12))
+                    }
                     "copy" -> add(button("Copy reason") { copy(if (a.kind == "rebuildFailed") a.next else a.reason) }, Fit(12))
                 }
             }
-            val noAgent = synchronized(lock) { noAgent() }
+            if (actions.isNotEmpty()) {
+                add(iconButton("dismiss", "Dismiss (Esc)") { dismissActions() }, Fit(12))
+            }
             if (!synchronized(lock) { isStandalone() }) { // needs the server's viewer
                 add(button("Open CSS inspector") { requestInspector(stage) }.apply {
                     tooltip = tip("Opens the CSS inspector in a browser")
@@ -758,7 +778,7 @@ class DevBar(private val rt: AgentRuntime, private val ownedStage: Boolean = Ove
             }
             val buttons = hidden.filterIsInstance<Button>()
             if (items.isNotEmpty() && buttons.isNotEmpty()) items.add(SeparatorMenuItem())
-            buttons.forEach { b -> items.add(MenuItem(b.text).apply { isDisable = b.isDisable; setOnAction { b.fire() } }) }
+            buttons.forEach { b -> items.add(MenuItem(b.text.ifEmpty { b.accessibleText ?: "" }).apply { isDisable = b.isDisable; setOnAction { b.fire() } }) }
             menu.items.setAll(items)
             if (menu.isShowing) {
                 menu.hide()
@@ -842,6 +862,9 @@ class DevBar(private val rt: AgentRuntime, private val ownedStage: Boolean = Ove
 
         /** Pointer travel before a press on the bar starts moving the window. */
         const val DRAG_SLOP = 4.0
+
+        /** Fallback error classification when an older server omits `actionNeeded[].severity`. */
+        val ERROR_KINDS = setOf("compileError", "rebuildFailed", "remountFailed")
         val CSS: String? = DevBar::class.java.getResource("devbar.css")?.toExternalForm()
     }
 }

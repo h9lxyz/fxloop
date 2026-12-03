@@ -42,7 +42,8 @@ class AttachInferenceTest {
         val p = dir(root.resolve("app"))
         Files.writeString(p.resolve("build.gradle.kts"), "plugins { java }")
         for (layout in listOf(listOf("build/classes/java/main", "build/resources/main"), listOf("build/classes/kotlin/main"),
-            listOf("out/production/classes", "out/production/resources"), listOf("bin/main"))) {
+            listOf("out/production/classes", "out/production/resources"), listOf("out/production/app"),
+            listOf("bin/main"), listOf("bin/default"), listOf("bin"))) {
             val dirs = layout.map { dir(p.resolve(it)) }
             val r = AttachInference.infer(facts(dirs, root)).project!!
             assertThat(r.moduleDir).describedAs(layout.toString()).isEqualTo(p)
@@ -53,10 +54,23 @@ class AttachInferenceTest {
     }
 
     @Test
-    fun `IntelliJ's own module output finds the nearest build file`(@TempDir root: Path) {
+    fun `IntelliJ and VS Code Java outputs in subprojects strip their output suffix`(@TempDir root: Path) {
         Files.writeString(root.resolve("pom.xml"), "<project/>")
         val out = dir(root.resolve("out/production/contacts"))
         assertThat(AttachInference.infer(facts(listOf(out), root)).project!!.projectDir).isEqualTo(root)
+
+        val sub = dir(root.resolve("sub"))
+        val subBin = dir(sub.resolve("bin"))
+        val subResult = AttachInference.infer(facts(listOf(subBin), root)).project!!
+        assertThat(subResult.projectDir).isEqualTo(root)
+        assertThat(subResult.moduleDir).isEqualTo(sub)
+        assertThat(subResult.outputDirs).containsExactly(subBin)
+
+        val subIdea = dir(sub.resolve("out/production/sub"))
+        val ideaResult = AttachInference.infer(facts(listOf(subIdea), root)).project!!
+        assertThat(ideaResult.projectDir).isEqualTo(root)
+        assertThat(ideaResult.moduleDir).isEqualTo(sub)
+        assertThat(ideaResult.outputDirs).containsExactly(subIdea)
     }
 
     @Test

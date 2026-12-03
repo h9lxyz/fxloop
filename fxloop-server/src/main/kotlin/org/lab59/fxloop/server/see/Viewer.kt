@@ -742,7 +742,7 @@ class Viewer(
         return "<!doctype html><html><head><meta charset=\"utf-8\"><title>FXLoop viewer</title>" +
             "<style>body{font:14px system-ui,sans-serif;margin:0;background:#1e1f22;color:#ddd;text-align:center}" +
             "img{max-width:100%;margin-top:8px;border:1px solid #444}a{color:#8ab4f8}" +
-            "#st{padding:6px 8px;background:#2b2d30;color:#bbb;font-size:13px}#st.warn{color:#f0b429}</style></head><body>" +
+            "#st{padding:6px 8px;background:#2b2d30;color:#bbb;font-size:13px}#st.warn{color:#f0b429}#st.err{color:#f28b82}</style></head><body>" +
             "<div id=\"st\">connecting…</div>" +
             "<div style=\"padding:8px\"><a href=\"/index?t=$t\">gallery</a></div>" +
             "<img id=\"f\" src=\"/latest.png?t=$t\" alt=\"latest frame\">" +
@@ -753,7 +753,8 @@ class Viewer(
             "es.addEventListener('status',function(e){try{var s=JSON.parse(e.data);var a=s.actionNeeded||[];" +
             "var txt=(s.mode||'')+' \\u00b7 control: '+(s.control||'')+(s.driving?' \\u00b7 agent driving':'')+" +
             "' \\u00b7 '+(a.length?'action needed: '+a.map(function(x){return x.reason+' \\u2192 '+x.next;}).join('; '):'no action needed');" +
-            "st.textContent=txt;st.className=a.length?'warn':'';}catch(x){}});" +
+            "var err=a.some(function(x){return x.severity==='error';});" +
+            "st.textContent=txt;st.className=err?'err':(a.length?'warn':'');}catch(x){}});" +
             "</script></body></html>"
     }
 

@@ -100,7 +100,9 @@ object AttachInference {
 
     /**
      * Known output layouts, as path suffixes; `*` matches any one segment. Maven (also IntelliJ with Maven and Eclipse
-     * m2e), Gradle, IntelliJ building a Gradle project itself, Eclipse Buildship / VS Code Java.
+     * m2e), Gradle, IntelliJ (`out/production/classes`, `out/production/resources`, `out/production/<module>`), and
+     * Eclipse Buildship / VS Code Java (`bin/main`, `bin/default`, `bin`). More specific suffixes come first so
+     * `bin/main` strips two segments rather than matching `bin`.
      */
     private val OUTPUT_SUFFIXES = listOf(
         listOf("target", "classes"),
@@ -108,7 +110,10 @@ object AttachInference {
         listOf("build", "resources", "main"),
         listOf("out", "production", "classes"),
         listOf("out", "production", "resources"),
+        listOf("out", "production", "*"),
         listOf("bin", "main"),
+        listOf("bin", "default"),
+        listOf("bin"),
     )
 
     fun hasBuildFile(dir: Path): Boolean = BUILD_FILES.any { Files.isRegularFile(dir.resolve(it)) }

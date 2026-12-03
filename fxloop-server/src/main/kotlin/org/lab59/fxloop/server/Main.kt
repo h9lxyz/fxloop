@@ -44,7 +44,7 @@ private val TARGET_PARAMS = linkedSetOf("handle", "path", "query", "windowIndex"
 private val TOOL_GROUPS: List<Pair<String, List<String>>> = listOf(
     "Run and connect" to listOf(
         "fx_get_app_status", "fx_start_app", "fx_restart_app", "fx_stop_app",
-        "fx_connect_existing", "fx_attach", "fx_set_control_mode",
+        "fx_connect_existing", "fx_attach", "fx_detach", "fx_set_control_mode",
     ),
     "See" to listOf(
         "fx_take_screenshot", "fx_compare_screenshots", "fx_capture_states",

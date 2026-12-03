@@ -13,12 +13,26 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** One entry of the dev bar's "action needed" segment and of `fx_get_app_status.actionNeeded` (PRD 07 §7.1). */
-data class ActionNeeded(val kind: String, val reason: String, val next: String, val button: String? = null) {
+data class ActionNeeded(
+    val kind: String,
+    val reason: String,
+    val next: String,
+    val button: String? = null,
+    val severity: String = defaultSeverity(kind),
+) {
     fun toJson(): ObjectNode = Json.obj {
         put("kind", kind)
         put("reason", reason)
         put("next", next)
         button?.let { put("button", it) }
+        put("severity", severity)
+    }
+
+    companion object {
+        /** Action kinds that represent a real failure (red bar) rather than a restart/workflow notice (amber bar). */
+        val ERROR_KINDS = setOf("compileError", "rebuildFailed", "remountFailed")
+
+        fun defaultSeverity(kind: String): String = if (kind in ERROR_KINDS) "error" else "warn"
     }
 }
 

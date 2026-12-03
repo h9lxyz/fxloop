@@ -205,7 +205,7 @@ class LiveDevAcceptanceTest {
     }
 
     @Test
-    fun `A-E5b action needed in embedded mode - a Java edit asks for an IDE rebuild and the bar says the same`() {
+    fun `A-E5b action needed in embedded mode - a structural Java edit asks to restart with amber notice and takeover button`() {
         Harness(app = gauntlet, configure = { it.copy(bar = "on") }).use { h ->
             val d = h.ctx.session.build.prepare()
             val handshake = h.project.resolve("target/fxloop/handshake.json")
@@ -236,18 +236,24 @@ class LiveDevAcceptanceTest {
                 assertThat(r["restartReasons"].toString()).isNotBlank()
 
                 val needed = h.ok("fx_get_app_status")["actionNeeded"]
-                val entry = needed.firstOrNull { it["next"].asText().contains("Rebuild and restart from your IDE") }
+                val entry = needed.firstOrNull { it["kind"].asText() == "restartExternal" }
                 assertThat(entry).describedAs(needed.toString()).isNotNull()
-                assertThat(entry!!["kind"].asText()).isEqualTo("rebuildIde")
-                assertThat(entry["reason"].asText()).startsWith("Rebuild and restart from your IDE").contains("·")
+                assertThat(entry!!["severity"].asText()).isEqualTo("warn")
+                assertThat(entry["button"].asText()).isEqualTo("takeOver")
+                assertThat(entry["reason"].asText()).startsWith("Restart the app to apply").contains("·")
                 assertThat(entry["reason"].asText().substringAfter("·").trim()).isNotEmpty()
+                assertThat(entry["next"].asText()).contains("FXLoop did not launch this JVM").contains("HotSwap")
 
                 var barNeeded: List<String> = emptyList()
+                var barTone = ""
                 await("bar shows the action") {
-                    barNeeded = h.ok("fx_test_get_bar_state")["texts"]["actionNeeded"].map { it.asText() }
-                    barNeeded.any { it.contains("Rebuild and restart from your IDE") }
+                    val bs = h.ok("fx_test_get_bar_state")
+                    barTone = bs.path("tone").asText()
+                    barNeeded = bs["texts"]["actionNeeded"].map { it.asText() }
+                    barNeeded.any { it.contains("Restart the app to apply") }
                 }
-                assertThat(barNeeded.first { it.contains("Rebuild and restart from your IDE") }).contains(entry["reason"].asText().substringAfter("·").trim())
+                assertThat(barTone).isEqualTo("notice")
+                assertThat(barNeeded.first { it.contains("Restart the app to apply") }).contains(entry["reason"].asText().substringAfter("·").trim())
                 assertThat(h.ok("fx_test_get_bar_state")["texts"]["session"].asText()).contains("embedded")
             } finally {
                 p.descendants().forEach { it.destroy() }
