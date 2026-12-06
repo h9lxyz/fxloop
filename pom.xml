@@ -48,7 +48,7 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
 
-    <kotlin.version>2.4.21</kotlin.version>
+    <kotlin.version>2.5.0</kotlin.version>
     <kotlin.compiler.jvmTarget>21</kotlin.compiler.jvmTarget>
     <!-- Compile Kotlin in the Maven JVM: no long-lived ~1 GB Kotlin daemons left behind by builds and tests. -->
     <kotlin.compiler.daemon>false</kotlin.compiler.daemon>
